@@ -3,6 +3,8 @@
 //! audit-cli-and-files, tls-pin (CLI part), delegation-grants (CLI part), schedule (CLI part), fake-bridge (notify).
 #![allow(clippy::unwrap_used)]
 
+#[cfg(unix)]
+use std::time::{Duration, Instant};
 use std::{
     net::TcpListener,
     path::Path,
@@ -11,7 +13,6 @@ use std::{
         Arc,
         atomic::{AtomicUsize, Ordering},
     },
-    time::{Duration, Instant},
 };
 
 use pmb_mail::testing::{
@@ -1121,6 +1122,7 @@ async fn send_goes_through_the_send_policy_and_reaches_smtp() {
 
 // ---- notify -------------------------------------------------------------------------------------------------------
 
+#[cfg(unix)]
 fn kill(pid: u32, signal: &str) {
     Command::new("kill")
         .arg(format!("-{signal}"))
@@ -1129,6 +1131,7 @@ fn kill(pid: u32, signal: &str) {
         .unwrap();
 }
 
+#[cfg(unix)]
 async fn wait_until(deadline: Duration, mut check: impl FnMut() -> bool) -> bool {
     let start = Instant::now();
     while start.elapsed() < deadline {
@@ -1140,6 +1143,7 @@ async fn wait_until(deadline: Duration, mut check: impl FnMut() -> bool) -> bool
     check()
 }
 
+#[cfg(unix)]
 /// `notify` with no notification tool on PATH (no desktop banners from a test run).
 fn notify(env: &Env) -> std::process::Child {
     let empty = env.dir.path().join("empty-path");
@@ -1154,6 +1158,7 @@ fn notify(env: &Env) -> std::process::Child {
     .unwrap()
 }
 
+#[cfg(unix)]
 fn collect(
     child: &mut std::process::Child,
 ) -> (Arc<std::sync::Mutex<String>>, Arc<std::sync::Mutex<String>>) {
@@ -1179,6 +1184,7 @@ fn collect(
     )
 }
 
+#[cfg(unix)]
 async fn stops_promptly(
     child: &mut std::process::Child,
     stderr: &std::sync::Mutex<String>,
