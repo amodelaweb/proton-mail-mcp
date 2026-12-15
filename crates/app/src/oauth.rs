@@ -151,6 +151,7 @@ pub struct Verifier {
 
 impl Verifier {
     pub fn new(config: OAuthResourceConfig) -> anyhow::Result<Self> {
+        pmb_core::tls::install_default_provider();
         let http = reqwest::Client::builder()
             .timeout(Duration::from_secs(10))
             // Metadata and keys come from the configured issuer only.

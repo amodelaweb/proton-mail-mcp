@@ -2886,6 +2886,7 @@ pub fn schedule_text(parsed: &ParsedCliArgs) -> anyhow::Result<String> {
 }
 
 async fn fetch(url: &str) -> Result<(u16, String), String> {
+    pmb_core::tls::install_default_provider();
     let client = reqwest::Client::builder()
         .timeout(Duration::from_secs(5))
         // GitHub's API refuses requests without a User-Agent.

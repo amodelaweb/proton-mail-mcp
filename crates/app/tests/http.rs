@@ -360,6 +360,7 @@ fn draft_args() -> Value {
 }
 
 fn http() -> reqwest::Client {
+    pmb_core::tls::install_default_provider();
     reqwest::Client::new()
 }
 
