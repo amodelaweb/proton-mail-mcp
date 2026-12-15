@@ -161,6 +161,7 @@ async fn run_browser(
             browser.display()
         ))
     })?;
+    #[cfg(unix)]
     let pid = child.id();
     let tail = Arc::new(Mutex::new(String::new()));
     let reader = child.stderr.take().map(|mut stderr| {
@@ -225,19 +226,19 @@ async fn run_browser(
         .chars()
         .take(300)
         .collect();
-    #[cfg(unix)]
-    let signal = std::os::unix::process::ExitStatusExt::signal(&status)
-        .map(|signal| format!("signal {signal}"));
-    #[cfg(not(unix))]
-    let signal: Option<String> = None;
-    let how = signal.unwrap_or_else(|| {
+    let exit_code = || {
         format!(
             "exit code {}",
             status
                 .code()
                 .map_or_else(|| "null".into(), |c| c.to_string())
         )
-    });
+    };
+    #[cfg(unix)]
+    let how = std::os::unix::process::ExitStatusExt::signal(&status)
+        .map_or_else(exit_code, |signal| format!("signal {signal}"));
+    #[cfg(not(unix))]
+    let how = exit_code();
     let detail = if detail.is_empty() {
         String::new()
     } else {
