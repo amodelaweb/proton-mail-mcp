@@ -124,7 +124,12 @@ jobs:
 
       - name: 🏗️ Build
         shell: bash
-        run: cargo build --release --locked -p proton-mail-mcp --target ${{ matrix.target }}
+        # A release PR merged before the lockfile job ran tags a Cargo.lock still naming the previous version.
+        # `cargo update --workspace` rewrites only our own crates' versions there; every dependency stays pinned,
+        # and --locked then proves it.
+        run: |
+          cargo update --workspace
+          cargo build --release --locked -p proton-mail-mcp --target ${{ matrix.target }}
 
       - name: 💨 Smoke test
         # The x86_64 macOS binary is cross-built on an arm64 runner, which cannot run it.
