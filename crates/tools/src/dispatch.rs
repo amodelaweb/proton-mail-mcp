@@ -13,10 +13,15 @@ use pmb_core::helpers::{
 };
 use pmb_core::logger::logger;
 use pmb_core::mail_security::{
-    AssessInput, SecurityLevel, assess_mail, is_gated_action, scan_tool_result,
+    AssessInput, SecurityAssessment, SecurityLevel, TAINT_GATED_TOOLS, assess_mail,
+    is_gated_action, scan_tool_result,
 };
 use pmb_core::tls::CERTIFICATE_HINT;
 use pmb_core::types::{ApprovalMode, ProtonMailConfig, SearchEmailsInput};
+use pmb_core::untrusted::{
+    COMPOSE_TOOLS, COPIED_DATAMARKS, Marker, RECIPIENT_KEYS, addresses_in, mark_tool_result,
+    mark_typed, strip_value,
+};
 use pmb_index::ThreadsQuery;
 use pmb_mail::imap_errors::{
     describe_imap_error, is_likely_authentication_error, is_likely_certificate_error,
@@ -221,8 +226,11 @@ impl Dispatcher {
             Ok(result) => result,
             Err(error) => Box::pin(self.shape_error(error, &call, as_protocol)).await?,
         };
-        // withRiskScan: error results are left alone.
+        // withRiskScan: error results are left alone. The scan reads the mail text as it came, before marking.
         scan_tool_result(&ctx.taint, &mut result);
+        if ctx.config.runtime.untrusted_marking {
+            mark_tool_result(&call.name, &mut result, &ctx.untrusted);
+        }
         add_ignored_arguments_note(&call.name, &call.args, &mut result);
         if result.get("isError").is_none()
             && let Some(note) = crate::index_refresh::first_index_note(ctx, &call.name).await
@@ -245,6 +253,9 @@ impl Dispatcher {
                 "Unknown tool: {}",
                 call.name
             )));
+        }
+        if ctx.config.runtime.untrusted_marking {
+            Box::pin(strip_untrusted_markers(ctx, call)).await;
         }
         let declared = declared_arguments(&call.name);
         let approval = ctx.config.runtime.approval.unwrap_or(ApprovalMode::Off);
@@ -417,9 +428,43 @@ impl Dispatcher {
     pub async fn read_resource(&self, uri: &str) -> ToolResult<Value> {
         let ctx = &*self.ctx;
         let content = |mime: &str, text: String| json!({ "contents": [{ "uri": uri, "mimeType": mime, "text": text }] });
+        // ADR-020: a resource carries mail text like a tool result, so it is marked the same way.
+        let mut marker = ctx
+            .config
+            .runtime
+            .untrusted_marking
+            .then(|| Marker::new(&ctx.untrusted));
+        // The rule, as the first line of a Markdown resource that carries marked text.
+        let notice = |marker: &Option<Marker<'_>>| {
+            marker
+                .as_ref()
+                .filter(|m| m.wrapped > 0)
+                .map(|m| format!("> {}\n\n", m.notice()))
+                .unwrap_or_default()
+        };
         match parse_resource_uri(uri)? {
             ParsedResourceUri::Events => match crate::events::events_resource_text(ctx).await {
-                Some(text) => Ok(content("application/json", text?)),
+                Some(text) => {
+                    let text = text?;
+                    let text = match (&mut marker, serde_json::from_str::<Value>(&text)) {
+                        (Some(marker), Ok(mut parsed)) => {
+                            marker.mark_value(&mut parsed);
+                            if marker.wrapped == 0 {
+                                text
+                            } else {
+                                if let Value::Object(map) = &mut parsed {
+                                    map.insert(
+                                        pmb_core::untrusted::NOTICE_KEY.into(),
+                                        json!(marker.notice()),
+                                    );
+                                }
+                                parsed.to_string()
+                            }
+                        }
+                        _ => text,
+                    };
+                    Ok(content("application/json", text))
+                }
                 None => Err(ToolError::message(format!(
                     "Unsupported resource URI: {uri}"
                 ))),
@@ -441,9 +486,17 @@ impl Dispatcher {
                         risk.reasons.join(" ")
                     )
                 };
+                let detail = match &mut marker {
+                    Some(marker) => mark_typed(&detail, marker),
+                    None => detail,
+                };
                 Ok(content(
                     "text/markdown",
-                    format!("{note}{}", format_email_resource(&detail)),
+                    format!(
+                        "{}{note}{}",
+                        notice(&marker),
+                        format_email_resource(&detail)
+                    ),
                 ))
             }
             ParsedResourceUri::Thread { thread_id } => {
@@ -462,6 +515,10 @@ impl Dispatcher {
                         ctx.taint.mark(&message.primary_email_id, &risk);
                     }
                 }
+                let thread = match &mut marker {
+                    Some(marker) => mark_typed(&thread, marker),
+                    None => thread,
+                };
                 let messages: Vec<ThreadResourceMessage> = thread
                     .messages
                     .iter()
@@ -477,12 +534,16 @@ impl Dispatcher {
                 let summary = &thread.summary;
                 Ok(content(
                     "text/markdown",
-                    format_thread_resource(
-                        &summary.id,
-                        &summary.subject,
-                        summary.latest_date.as_deref(),
-                        &summary.normalized_labels,
-                        &messages,
+                    format!(
+                        "{}{}",
+                        notice(&marker),
+                        format_thread_resource(
+                            &summary.id,
+                            &summary.subject,
+                            summary.latest_date.as_deref(),
+                            &summary.normalized_labels,
+                            &messages,
+                        )
                     ),
                 ))
             }
@@ -506,9 +567,13 @@ impl Dispatcher {
                     .clone()
                     .filter(|c| !c.is_empty())
                     .unwrap_or_else(|| "application/octet-stream".into());
-                if let Some(text) = attachment.text.filter(|t| !t.is_empty())
+                if let Some(mut text) = attachment.text.filter(|t| !t.is_empty())
                     && is_text_like_mime_type(Some(&mime))
                 {
+                    // The attachment is the whole resource: no room for a notice line, the server instructions say it.
+                    if let Some(marker) = &mut marker {
+                        marker.wrap_text(&mut text, true, true);
+                    }
                     return Ok(content(&mime, text));
                 }
                 Ok(
@@ -517,6 +582,90 @@ impl Dispatcher {
             }
         }
     }
+}
+
+/// ADR-020: the boundaries and datamarks of marked mail text never reach a handler. A tool that writes or sends taints
+/// the session (so the confirmation gate applies, now and to later sends) when its arguments carried a boundary id
+/// this session issued or datamarks (mail text copied verbatim), or a recipient that appeared only inside marked mail
+/// text and is neither a saved contact nor someone an account has written to.
+async fn strip_untrusted_markers(ctx: &ToolContext, call: &mut Call) {
+    let mut args = Value::Object(std::mem::take(&mut call.args));
+    let found = strip_value(&mut args);
+    if let Value::Object(map) = args {
+        call.args = map;
+    }
+    let name = call.name.as_str();
+    if !COMPOSE_TOOLS.contains(&name) && !TAINT_GATED_TOOLS.contains(&name) {
+        return;
+    }
+    let taint = |reason: String| {
+        ctx.taint.mark(
+            &format!("arguments of {name}"),
+            &SecurityAssessment {
+                level: SecurityLevel::High,
+                reasons: vec![reason],
+            },
+        );
+    };
+    if found.nonces.iter().any(|nonce| ctx.untrusted.issued(nonce))
+        || found.datamarks >= COPIED_DATAMARKS
+    {
+        taint(
+            "The arguments carry mail text copied verbatim from a result (its untrusted-data markers), so a message may be deciding what is written or sent."
+                .into(),
+        );
+    }
+    let mut recipients: Vec<String> = Vec::new();
+    for key in RECIPIENT_KEYS {
+        collect_addresses(call.args.get(key), &mut recipients);
+    }
+    for address in recipients {
+        if ctx.untrusted.seen_in_mail_text(&address) && !is_known_recipient(ctx, &address).await {
+            taint(format!(
+                "The recipient {address} appeared inside the text of a message read in this session and is neither a saved contact nor someone this account has written to."
+            ));
+            break;
+        }
+    }
+}
+
+fn collect_addresses(value: Option<&Value>, out: &mut Vec<String>) {
+    match value {
+        Some(Value::String(text)) => out.extend(addresses_in(text)),
+        Some(Value::Array(items)) => items
+            .iter()
+            .for_each(|item| collect_addresses(Some(item), out)),
+        Some(Value::Object(map)) => map
+            .values()
+            .for_each(|item| collect_addresses(Some(item), out)),
+        _ => {}
+    }
+}
+
+/// An account's own address, a saved contact, or an address an account has sent mail to (in its index).
+async fn is_known_recipient(ctx: &ToolContext, address: &str) -> bool {
+    let bundles = ctx.accounts.all().to_vec();
+    let address = address.to_owned();
+    tokio::task::spawn_blocking(move || {
+        bundles.iter().any(|bundle| {
+            bundle.account.address.eq_ignore_ascii_case(&address)
+                || bundle
+                    .contacts
+                    .record_for(&address)
+                    .is_ok_and(|record| record.is_some())
+                || bundle
+                    .index
+                    .search(&SearchEmailsInput {
+                        from: Some(bundle.account.address.clone()),
+                        to: Some(address.clone()),
+                        limit: Some(1),
+                        ..SearchEmailsInput::default()
+                    })
+                    .is_ok_and(|result| !result.emails.is_empty())
+        })
+    })
+    .await
+    .unwrap_or(false)
 }
 
 /// The reference's McpError text carried "MCP error <code>: "; a message is sent without it.

@@ -286,7 +286,9 @@ impl Session {
     pub fn open() -> anyhow::Result<Self> {
         // The reference ran this server as a child with its stderr ignored.
         logger().set_stderr(false);
-        let config = load_config()?;
+        let mut config = load_config()?;
+        // ADR-020: the command line prints mail for people and scripts, so it is shown as written, never marked.
+        config.runtime.untrusted_marking = false;
         // The data directory is created owner-only before any service writes into it.
         create_private_dir(&config.data_dir)?;
         Ok(Self {

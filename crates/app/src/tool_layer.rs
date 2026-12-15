@@ -70,6 +70,10 @@ fn internal(error: impl std::fmt::Display) -> ErrorData {
 }
 
 impl ToolDispatcher for ToolLayer {
+    fn untrusted_marking(&self) -> bool {
+        self.dispatcher.context().config.runtime.untrusted_marking
+    }
+
     async fn call(
         &self,
         name: &str,

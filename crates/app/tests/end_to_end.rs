@@ -156,6 +156,16 @@ async fn a_configured_server_reads_folders_and_mail_from_bridge() {
             .iter()
             .map(|e| e["subject"].as_str().unwrap())
             .collect();
+        // Marked as mail text by default (ADR-020); the text inside the boundaries is the subject as written.
+        assert!(
+            subjects
+                .iter()
+                .all(|s| s.starts_with(pmb_core::untrusted::BEGIN))
+        );
+        let subjects: Vec<String> = subjects
+            .iter()
+            .map(|s| pmb_core::untrusted::strip(s).0.into_owned())
+            .collect();
         assert_eq!(subjects, vec!["Zażółć gęślą", "First"]);
         assert_eq!(emails["returned"], 2);
         assert_eq!(emails["hasMore"], false);

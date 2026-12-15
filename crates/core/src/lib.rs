@@ -47,5 +47,6 @@ pub mod style_profile;
 pub mod thread_print;
 pub mod tls;
 pub mod types;
+pub mod untrusted;
 pub mod update_check;
 pub mod vcard;

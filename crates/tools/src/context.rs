@@ -10,6 +10,7 @@ use pmb_core::helpers::{split_account_prefix, with_account_prefix};
 use pmb_core::js::{iso_string, now_millis};
 use pmb_core::mail_security::MailTaint;
 use pmb_core::types::{DeliveryQueueKind, DraftRecord, ProtonMailConfig, SendEmailInput};
+use pmb_core::untrusted::UntrustedSession;
 use pmb_services::analytics::AnalyticsService;
 use pmb_services::reply_reminder::ReplyReminderRecord;
 use serde_json::{Map, Value, json};
@@ -35,6 +36,8 @@ pub struct ToolContext {
     pub analytics: AnalyticsService,
     /// What was read in this session: a high-risk message gates the tools that reach outside.
     pub taint: MailTaint,
+    /// The boundary ids this session issued and the addresses seen inside marked mail text (ADR-020).
+    pub untrusted: UntrustedSession,
     pub delegation: Delegation,
     /// The semantic-search service of each account index (PROTONMAIL_EMBEDDINGS_URL).
     pub embeddings: EmbeddingRegistry,
@@ -56,6 +59,7 @@ impl ToolContext {
             accounts,
             analytics: AnalyticsService,
             taint: MailTaint::new(),
+            untrusted: UntrustedSession::new(),
             embeddings: EmbeddingRegistry::default(),
         }
     }
