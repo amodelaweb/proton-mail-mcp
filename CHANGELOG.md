@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.0.1](https://github.com/amodelaweb/proton-mail-mcp/compare/v1.0.0...v1.0.1) (2026-12-15)
+
+
+### 📚 Documentation
+
+* add a few emojis to the README ([#10](https://github.com/amodelaweb/proton-mail-mcp/issues/10)) ([9924ff6](https://github.com/amodelaweb/proton-mail-mcp/commit/9924ff6a0f001843ac01be1fb21c38af68a9ad2f))
+
 ## 1.0.0 (2026-12-15)
 
 
