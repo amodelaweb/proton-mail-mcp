@@ -35,7 +35,7 @@ Pick **one**:
   [Linux x64](https://github.com/amodelaweb/proton-mail-mcp/releases/latest/download/proton-mail-mcp-linux-x64.mcpb) ·
   [Linux ARM](https://github.com/amodelaweb/proton-mail-mcp/releases/latest/download/proton-mail-mcp-linux-arm64.mcpb).
   Claude Desktop asks for your Proton address and the Bridge password. For **Safety mode**, type `drafts` to start.
-- **Homebrew** (macOS, Linux): `brew install amodelaweb/tap/proton-mail-mcp`
+- **Homebrew** (macOS, Linux): `brew tap amodelaweb/tap && brew install proton-mail-mcp`
 - **Manual:** download the archive for your system from the
   [latest release](https://github.com/amodelaweb/proton-mail-mcp/releases/latest) and put `proton-mail-mcp` on your
   `PATH`.

@@ -185,7 +185,7 @@ jobs:
             cat <<'MD'
           ## Install
 
-          - **Homebrew (macOS, Linux):** `brew install amodelaweb/tap/proton-mail-mcp`
+          - **Homebrew (macOS, Linux):** `brew tap amodelaweb/tap && brew install proton-mail-mcp`
           - **Claude Desktop:** download the `.mcpb` for your platform below and open it.
           - **Any platform:** download the archive for your platform, put `proton-mail-mcp` on your `PATH`, run `proton-mail-mcp setup-claude-desktop`.
 
