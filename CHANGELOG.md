@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.1.0](https://github.com/amodelaweb/proton-mail-mcp/compare/v1.0.1...v1.1.0) (2026-12-15)
+
+
+### ✨ Features
+
+* **http:** URL-only OAuth setup with a pre-registered client ([#15](https://github.com/amodelaweb/proton-mail-mcp/issues/15)) ([199a3ed](https://github.com/amodelaweb/proton-mail-mcp/commit/199a3ed88f66ab9cb68e09d7890fb4976e815b3a))
+
 ## [1.0.1](https://github.com/amodelaweb/proton-mail-mcp/compare/v1.0.0...v1.0.1) (2026-12-15)
 
 
