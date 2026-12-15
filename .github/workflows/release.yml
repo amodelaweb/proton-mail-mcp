@@ -181,11 +181,17 @@ jobs:
           case "$notes" in *"$marker"*) exit 0 ;; esac
           readme="${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/blob/${TAG}/README.md"
           {
-            printf '%s\n\n%s\n## Install\n\n' "$notes" "$marker"
-            printf -- '- **Homebrew (macOS, Linux):** `brew install amodelaweb/tap/proton-mail-mcp`\n'
-            printf -- '- **Claude Desktop:** download the `.mcpb` for your platform below and open it.\n'
-            printf -- '- **Any platform:** download the archive for your platform, put `proton-mail-mcp` on your `PATH`, run `proton-mail-mcp setup-claude-desktop`.\n\n'
-            printf 'Each archive has a `.sha256` next to it. Setup guide: [README](%s).\n' "$readme"
+            printf '%s\n\n%s\n' "$notes" "$marker"
+            cat <<'MD'
+          ## Install
+
+          - **Homebrew (macOS, Linux):** `brew install amodelaweb/tap/proton-mail-mcp`
+          - **Claude Desktop:** download the `.mcpb` for your platform below and open it.
+          - **Any platform:** download the archive for your platform, put `proton-mail-mcp` on your `PATH`, run `proton-mail-mcp setup-claude-desktop`.
+
+          Each archive has a `.sha256` next to it.
+          MD
+            printf 'Setup guide: [README](%s).\n' "$readme"
           } > "$RUNNER_TEMP/notes.md"
           gh release edit "$TAG" --notes-file "$RUNNER_TEMP/notes.md"
 
