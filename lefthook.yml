@@ -1,0 +1,14 @@
+# Install once per clone: `lefthook install`.
+pre-commit:
+  commands:
+    rustfmt:
+      glob: "*.rs"
+      skip: [merge, rebase]
+      run: cargo fmt --all -- --check
+
+commit-msg:
+  commands:
+    # release-please builds versions and release notes from commit subjects.
+    conventional-commit:
+      skip: [merge, rebase]
+      run: ./scripts/check-commit-msg.sh {1}

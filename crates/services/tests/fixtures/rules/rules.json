@@ -1,0 +1,160 @@
+{
+  "version": 1,
+  "rules": [
+    {
+      "id": "r-bd75acc6",
+      "name": "Boss to phone",
+      "enabled": true,
+      "when": {
+        "from": [
+          "boss@example.com"
+        ],
+        "hasAttachment": true,
+        "futureCondition": true
+      },
+      "actions": {
+        "markRead": true,
+        "forwardNote": "FYI",
+        "forwardTo": [
+          "me@elsewhere.example"
+        ]
+      },
+      "createdAt": "2026-12-14T12:00:00.000Z",
+      "activatedAt": "2026-12-14T12:00:00.000Z",
+      "futureRuleField": [
+        1,
+        2
+      ]
+    },
+    {
+      "id": "r-b800000f",
+      "name": "Invoices",
+      "enabled": false,
+      "when": {
+        "subjectContains": [
+          "invoice"
+        ],
+        "folder": "INBOX",
+        "olderThanDays": 30,
+        "unread": true
+      },
+      "actions": {
+        "moveTo": "Folders/Bills",
+        "label": "Finance"
+      },
+      "createdAt": "2026-12-15T12:00:00.000Z"
+    },
+    {
+      "id": 5,
+      "note": "not a rule this version can read"
+    }
+  ],
+  "proposals": [
+    {
+      "id": "p-b1b759e8a9",
+      "kind": "newsletter-archive",
+      "title": "Archive and mark as read mail from weekly@news.example (9 messages, 100% never opened)",
+      "rule": {
+        "name": "Archive weekly@news.example",
+        "when": {
+          "from": [
+            "weekly@news.example"
+          ],
+          "automated": true,
+          "unread": true
+        },
+        "actions": {
+          "markRead": true,
+          "archive": true
+        }
+      },
+      "evidence": {
+        "messages": 9,
+        "unreadPercent": 100,
+        "firstSeen": "2026-10-04",
+        "lastSeen": "2026-12-15",
+        "examples": [
+          "Issue 1",
+          "Issue 2",
+          "Issue 3"
+        ]
+      },
+      "risk": "low",
+      "createdAt": "2026-12-24T12:00:00.000Z",
+      "futureProposalField": "x"
+    },
+    {
+      "id": "p-c954a84c39",
+      "kind": "sender-folder",
+      "title": "Move mail from carol@work.example to Projects (6 of 6 messages are already there)",
+      "rule": {
+        "name": "carol@work.example to Projects",
+        "when": {
+          "from": [
+            "carol@work.example"
+          ],
+          "automated": false
+        },
+        "actions": {
+          "moveTo": "Projects"
+        }
+      },
+      "evidence": {
+        "messages": 6,
+        "unreadPercent": 0,
+        "firstSeen": "2026-10-31",
+        "lastSeen": "2026-12-15",
+        "examples": [
+          "Issue 1",
+          "Issue 2",
+          "Issue 3"
+        ],
+        "folder": "Projects"
+      },
+      "risk": "low",
+      "createdAt": "2026-12-24T12:00:00.000Z"
+    }
+  ],
+  "dismissed": [
+    "p-1589de0ea1"
+  ],
+  "handled": {
+    "r-bd75acc6": [
+      "<m1@x>",
+      "<m2@x>"
+    ]
+  },
+  "forwarded": {
+    "date": "2026-12-24",
+    "count": 2,
+    "at": "2026-12-24T12:00:00.000Z",
+    "futureCounterField": "y"
+  },
+  "log": [
+    {
+      "at": "2026-12-24T12:00:00.000Z",
+      "ruleId": "r-bd75acc6",
+      "ruleName": "Boss to phone",
+      "messageId": "<m1@x>",
+      "from": "boss@example.com",
+      "subject": "Report",
+      "did": [
+        "forwarded to me@elsewhere.example",
+        "marked read"
+      ],
+      "futureLogField": 7
+    },
+    {
+      "at": "2026-12-24T12:00:00.000Z",
+      "ruleId": "r-bd75acc6",
+      "ruleName": "Boss to phone",
+      "messageId": "<m2@x>",
+      "from": "boss@example.com",
+      "did": [],
+      "error": "smtp down"
+    }
+  ],
+  "futureTopLevel": {
+    "added": "by a newer version"
+  }
+}

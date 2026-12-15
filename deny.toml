@@ -1,0 +1,32 @@
+# `cargo deny check`: licenses, security advisories and sources of every dependency.
+[graph]
+all-features = true
+
+[licenses]
+# Permissive licenses, plus MPL-2.0 (file-level copyleft: the HTML parser's own files stay MPL, our code stays MIT)
+# and the Mozilla CA list's CDLA-Permissive-2.0. Crates offering GPL/LGPL as one choice of several are used under
+# the permissive choice.
+allow = [
+  "MIT", "MIT-0", "Apache-2.0", "Apache-2.0 WITH LLVM-exception", "BSD-2-Clause", "BSD-3-Clause", "ISC",
+  "Zlib", "0BSD", "Unlicense", "CC0-1.0", "BSL-1.0", "Unicode-3.0", "MPL-2.0", "CDLA-Permissive-2.0",
+]
+confidence-threshold = 0.9
+
+[advisories]
+yanked = "deny"
+# Unmaintained (not vulnerable) crates with no maintained drop-in; revisit when the nightly scan reports a change.
+ignore = [
+  { id = "RUSTSEC-2026-0543", reason = "chrono: used everywhere, including by async-imap and chrono-tz; no replacement yet" },
+  { id = "RUSTSEC-2026-0555", reason = "chrono-tz: time zones for schedules; follows chrono" },
+  { id = "RUSTSEC-2026-0441", reason = "pin-utils: pulled in by async-imap" },
+  { id = "RUSTSEC-2026-0192", reason = "ttf-parser: pulled in by pdf_oxide for PDF fonts" },
+]
+
+[bans]
+multiple-versions = "allow"
+wildcards = "deny"
+allow-wildcard-paths = true
+
+[sources]
+unknown-registry = "deny"
+unknown-git = "deny"

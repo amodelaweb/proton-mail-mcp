@@ -1,0 +1,110 @@
+name: Nightly
+
+# Checks no PR triggers, which must not rot silently:
+#   - advisories: a CVE published today affects a repo with no commits this week.
+#   - windows: CI tests Linux and macOS; this proves the Windows build (binary and test targets) still compiles.
+#   - latest-deps: every dependency at its newest compatible version, tested, while a break is still upstream's.
+#   - links: Markdown links rot.
+
+on:
+  schedule:
+    - cron: "37 5 * * *"   # off the hour: everyone schedules :00
+  workflow_dispatch:
+  pull_request:
+    branches: [main]
+    paths:
+      - "Cargo.toml"
+      - "Cargo.lock"
+      - "deny.toml"
+      - ".github/workflows/nightly.yml"
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_PROFILE_DEV_DEBUG: "0"
+  CARGO_INCREMENTAL: "0"
+
+jobs:
+  advisories:
+    name: 🛡️ Advisories
+    runs-on: ubuntu-latest
+    steps:
+      - name: 📂 Checkout code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: 🛡️ Scan for known vulnerabilities
+        uses: EmbarkStudios/cargo-deny-action@v2
+        with:
+          command: check advisories
+
+  windows:
+    name: 🪟 Windows build
+    runs-on: windows-latest
+    steps:
+      - name: 📂 Checkout code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: 🦀 Install Rust
+        run: rustup toolchain install stable --profile minimal --component clippy && rustup default stable
+      - name: 🔍 Clippy (binary and tests)
+        run: cargo clippy --workspace --all-targets --locked -- -D warnings
+
+  latest-deps:
+    name: 📈 Latest dependencies
+    runs-on: ubuntu-latest
+    steps:
+      - name: 📂 Checkout code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: 🧹 Free disk space
+        run: sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
+      - name: 🦀 Install Rust
+        run: rustup toolchain install stable --profile minimal && rustup default stable
+      - name: 📈 Update every dependency
+        run: cargo update && git --no-pager diff --stat Cargo.lock
+      - name: 🧪 Test against them
+        run: |
+          ulimit -u 900
+          cargo test --workspace
+
+  links:
+    name: 🔗 Links
+    runs-on: ubuntu-latest
+    steps:
+      - name: 📂 Checkout code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: 🔗 Check Markdown links
+        uses: lycheeverse/lychee-action@v2
+        with:
+          args: --no-progress --accept 200,206,429 --exclude-path research './**/*.md'
+          fail: true
+
+  report-failure:
+    # Nobody watches the Actions tab at 05:37: a failed scheduled run opens (or reuses) an issue.
+    name: 🚨 Report failure
+    needs: [advisories, windows, latest-deps, links]
+    if: failure() && github.event_name == 'schedule'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      issues: write
+    steps:
+      - name: 📂 Checkout code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: 🚨 Open or update the tracking issue
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          existing=$(gh issue list --label nightly-failure --state open --json number --jq '.[0].number')
+          if [ -n "$existing" ]; then
+            gh issue comment "$existing" --body "Nightly failed again: $RUN_URL"
+            exit 0
+          fi
+          gh label create nightly-failure --color B60205 --force >/dev/null
+          sed "s|{{RUN_URL}}|$RUN_URL|g" .github/nightly-failure.md > "$RUNNER_TEMP/body.md"
+          gh issue create --title "Nightly failure ($(date -u +%Y-%m-%d))" --label nightly-failure \
+            --body-file "$RUNNER_TEMP/body.md"

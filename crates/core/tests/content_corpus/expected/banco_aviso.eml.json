@@ -1,0 +1,81 @@
+{
+  "cleanBody": {
+    "text": "Estimado cliente:\n\nTe recordamos que el pago mínimo de tu tarjeta terminada en 4821 es de $ 350.000 COP y vence el viernes.\nEl saldo total es de COP $ 2.875.430,50 y el cupo disponible es de $1.234.567,89 pesos colombianos.\nTu compra en el exterior por US$ 45,99 fue aprobada el 10/12/2026.\n\nSi ya realizaste el pago, por favor omite este mensaje. Puedes pagar hasta mañana sin intereses de mora.\n\nPara más información llama a la línea 01 8000 912 345.\n\nBanco Cafetero S.A. - Vigilado Superintendencia Financiera de Colombia",
+    "source": "text"
+  },
+  "links": [],
+  "entities": [
+    {
+      "kind": "amount",
+      "value": "350000",
+      "text": "$ 350.000 COP",
+      "start": 91,
+      "end": 104,
+      "currency": "COP"
+    },
+    {
+      "kind": "date",
+      "value": "2026-12-18",
+      "text": "viernes",
+      "start": 116,
+      "end": 123,
+      "deadline": true
+    },
+    {
+      "kind": "amount",
+      "value": "2875430.50",
+      "text": "COP $ 2.875.430,50",
+      "start": 146,
+      "end": 164,
+      "currency": "COP"
+    },
+    {
+      "kind": "amount",
+      "value": "1234567.89",
+      "text": "$1.234.567,89 pesos colombianos",
+      "start": 192,
+      "end": 223,
+      "currency": "COP"
+    },
+    {
+      "kind": "amount",
+      "value": "45.99",
+      "text": "US$ 45,99",
+      "start": 254,
+      "end": 263,
+      "currency": "USD"
+    },
+    {
+      "kind": "date",
+      "value": "2026-12-10",
+      "text": "10/12/2026",
+      "start": 280,
+      "end": 290
+    },
+    {
+      "kind": "date",
+      "value": "2026-12-14",
+      "text": "mañana",
+      "start": 368,
+      "end": 375,
+      "deadline": true
+    }
+  ],
+  "headers": [
+    {
+      "name": "From",
+      "value": "Banco Cafetero <alertas@bancocafetero.com>"
+    },
+    {
+      "name": "Subject",
+      "value": "Aviso de vencimiento de tu tarjeta de crédito"
+    },
+    {
+      "name": "Content-Language",
+      "value": "es-CO"
+    }
+  ],
+  "headerSummary": {
+    "authentication": {}
+  }
+}

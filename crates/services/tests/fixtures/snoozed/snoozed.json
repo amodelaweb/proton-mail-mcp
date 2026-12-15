@@ -1,0 +1,54 @@
+{
+  "version": 1,
+  "items": {
+    "7787eb19-8f5d-4841-aa76-0c306baea56e": {
+      "id": "7787eb19-8f5d-4841-aa76-0c306baea56e",
+      "createdAt": "2026-12-12T23:51:43.622Z",
+      "wakeAt": "2099-01-01T09:00:00.000Z",
+      "status": "pending",
+      "originalFolder": "Folders/Zażółć 😀",
+      "currentEmailId": "Folders/MCP-Snoozed::101"
+    },
+    "3d97ffd8-a4b4-4ad8-824b-b89b50200f0c": {
+      "id": "3d97ffd8-a4b4-4ad8-824b-b89b50200f0c",
+      "createdAt": "2026-12-12T23:51:43.633Z",
+      "wakeAt": "2026-12-12T23:51:42.621Z",
+      "status": "woken",
+      "originalFolder": "INBOX",
+      "currentEmailId": "INBOX::103",
+      "ownerPid": 380,
+      "claimedAt": "2026-12-12T23:51:43.646Z",
+      "wokenAt": "2026-12-12T23:51:43.654Z",
+      "futureField": {
+        "kept": true
+      }
+    },
+    "b3a46d6c-3321-4dc1-95f2-c14ef1938d64": {
+      "id": "b3a46d6c-3321-4dc1-95f2-c14ef1938d64",
+      "createdAt": "2026-12-12T23:51:43.662Z",
+      "wakeAt": "2099-01-01T09:00:00.000Z",
+      "status": "canceled",
+      "originalFolder": "INBOX",
+      "currentEmailId": "INBOX::105",
+      "ownerPid": 380,
+      "claimedAt": "2026-12-12T23:51:43.673Z",
+      "wokenAt": "2026-12-12T23:51:43.679Z"
+    },
+    "4d7cee48-b06f-4543-bcb7-b76fa530e822": {
+      "id": "4d7cee48-b06f-4543-bcb7-b76fa530e822",
+      "createdAt": "2026-12-12T23:51:43.687Z",
+      "wakeAt": "2026-12-12T23:51:42.621Z",
+      "status": "failed",
+      "originalFolder": "INBOX",
+      "currentEmailId": "Folders/MCP-Snoozed::106",
+      "ownerPid": 380,
+      "claimedAt": "2026-12-12T23:51:43.793Z",
+      "failureReason": "Email not found",
+      "failureCount": 5
+    }
+  },
+  "futureTopLevel": [
+    1,
+    2
+  ]
+}

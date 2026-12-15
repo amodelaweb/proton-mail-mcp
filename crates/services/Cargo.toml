@@ -1,0 +1,32 @@
+[package]
+name = "pmb-services"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+
+[lints]
+workspace = true
+
+[dependencies]
+pmb-core.workspace = true
+pmb-mail.workspace = true
+pmb-index.workspace = true
+futures.workspace = true
+serde.workspace = true
+serde_json = { workspace = true, features = ["float_roundtrip"] }
+thiserror.workspace = true
+chrono.workspace = true
+regex.workspace = true
+sha2.workspace = true
+hex.workspace = true
+uuid.workspace = true
+tokio.workspace = true
+indexmap.workspace = true
+chrono-tz = "0.10"
+unicode-normalization = "0.1"
+
+[dev-dependencies]
+tempfile.workspace = true
+cpu-time = "1"
+pmb-mail = { workspace = true, features = ["testing"] }

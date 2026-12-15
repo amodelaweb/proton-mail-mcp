@@ -1,0 +1,65 @@
+{
+  "cleanBody": {
+    "text": "Hola Fernanda,\n\n¡Tu pedido está en camino! Pedido #MX-204518 por un total de $1,299.00.\nNúmero de guía: 794612345678 (FedEx)\nFecha estimada de entrega: el lunes. Si no estás en casa, lo intentaremos de nuevo el próximo martes.\nEsta mañana salió de nuestro centro de distribución en Guadalajara.\n\nRastrea tu paquete aquí: https://www.enviosrapidos.com.mx/rastreo?guia=794612345678\n\nSaludos,\nEquipo Envíos Rápidos",
+    "source": "text"
+  },
+  "links": [
+    {
+      "href": "https://www.enviosrapidos.com.mx/rastreo?guia=794612345678",
+      "text": "",
+      "role": "trackPackage"
+    }
+  ],
+  "entities": [
+    {
+      "kind": "orderNumber",
+      "value": "MX-204518",
+      "text": "MX-204518",
+      "start": 53,
+      "end": 62
+    },
+    {
+      "kind": "amount",
+      "value": "1299.00",
+      "text": "$1,299.00",
+      "start": 79,
+      "end": 88,
+      "currency": "MXN"
+    },
+    {
+      "kind": "trackingNumber",
+      "value": "794612345678",
+      "text": "794612345678",
+      "start": 108,
+      "end": 120,
+      "carrier": "fedex"
+    },
+    {
+      "kind": "date",
+      "value": "2026-12-14",
+      "text": "lunes",
+      "start": 159,
+      "end": 164
+    },
+    {
+      "kind": "date",
+      "value": "2026-12-15",
+      "text": "próximo martes",
+      "start": 216,
+      "end": 231
+    }
+  ],
+  "headers": [
+    {
+      "name": "From",
+      "value": "Envíos Rápidos <notificaciones@enviosrapidos.com.mx>"
+    },
+    {
+      "name": "Subject",
+      "value": "Tu pedido va en camino"
+    }
+  ],
+  "headerSummary": {
+    "authentication": {}
+  }
+}

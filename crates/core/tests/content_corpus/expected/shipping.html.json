@@ -1,0 +1,59 @@
+{
+  "cleanBody": {
+    "text": "Good news! Your package is on its way.\n\nUPS tracking number: 1Z999AA10123456784\n\nEstimated delivery: by Friday\n\nTrack your package\n\nA second box ships with USPS: 9400 1000 0000 0000 0000 00\n\nFedEx shipment 123456789012 arrives Dec 18.",
+    "source": "html"
+  },
+  "links": [
+    {
+      "href": "https://www.ups.com/track?tracknum=1Z999AA10123456784",
+      "text": "Track your package",
+      "role": "trackPackage",
+      "button": true
+    }
+  ],
+  "entities": [
+    {
+      "kind": "trackingNumber",
+      "value": "1Z999AA10123456784",
+      "text": "1Z999AA10123456784",
+      "start": 61,
+      "end": 79,
+      "carrier": "ups"
+    },
+    {
+      "kind": "date",
+      "value": "2026-12-18",
+      "text": "Friday",
+      "start": 104,
+      "end": 110,
+      "deadline": true
+    },
+    {
+      "kind": "trackingNumber",
+      "value": "9400100000000000000000",
+      "text": "9400 1000 0000 0000 0000 00",
+      "start": 162,
+      "end": 189,
+      "carrier": "usps"
+    },
+    {
+      "kind": "trackingNumber",
+      "value": "123456789012",
+      "text": "123456789012",
+      "start": 206,
+      "end": 218,
+      "carrier": "fedex"
+    },
+    {
+      "kind": "date",
+      "value": "2026-12-18",
+      "text": "Dec 18",
+      "start": 227,
+      "end": 233
+    }
+  ],
+  "headers": [],
+  "headerSummary": {
+    "authentication": {}
+  }
+}

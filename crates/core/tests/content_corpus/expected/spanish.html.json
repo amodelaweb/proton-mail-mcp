@@ -1,0 +1,46 @@
+{
+  "cleanBody": {
+    "text": "# Confirmación de tu pedido\n\nHola María, gracias por tu compra.\n\nPedido nº: 4567-ES\n\nImporte total: 1.234,56 € (IVA incluido)\n\nLa entrega está prevista para el 20 de diciembre de 2026.\n\nConfirmar dirección",
+    "source": "html"
+  },
+  "links": [
+    {
+      "href": "https://tienda.example.es/confirmar?id=4567",
+      "text": "Confirmar dirección",
+      "role": "confirm"
+    },
+    {
+      "href": "https://tienda.example.es/baja",
+      "text": "darte de baja",
+      "role": "unsubscribe"
+    }
+  ],
+  "entities": [
+    {
+      "kind": "orderNumber",
+      "value": "4567-ES",
+      "text": "4567-ES",
+      "start": 79,
+      "end": 86
+    },
+    {
+      "kind": "amount",
+      "value": "1234.56",
+      "text": "1.234,56 €",
+      "start": 103,
+      "end": 115,
+      "currency": "EUR"
+    },
+    {
+      "kind": "date",
+      "value": "2026-12-20",
+      "text": "20 de diciembre de 2026",
+      "start": 166,
+      "end": 189
+    }
+  ],
+  "headers": [],
+  "headerSummary": {
+    "authentication": {}
+  }
+}

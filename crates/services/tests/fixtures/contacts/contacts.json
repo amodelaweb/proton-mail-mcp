@@ -1,0 +1,51 @@
+{
+  "version": 1,
+  "items": {
+    "035b8c83-4c58-44c0-b39d-13aa429d0d98": {
+      "id": "035b8c83-4c58-44c0-b39d-13aa429d0d98",
+      "addresses": [
+        "ann@acme.example",
+        "ann.smith@gmail.com"
+      ],
+      "x-future": {
+        "kept": true
+      },
+      "createdAt": "2026-12-12T22:27:44.015Z",
+      "updatedAt": "2026-12-12T22:27:44.028Z",
+      "displayName": "Ann Smith",
+      "notes": "Met at the fair.\nLikes tea.",
+      "aliases": [
+        "Annie"
+      ],
+      "tags": [
+        "vip",
+        "client"
+      ]
+    },
+    "566658cf-c3b4-405c-95e5-f36e41601ce2": {
+      "id": "566658cf-c3b4-405c-95e5-f36e41601ce2",
+      "addresses": [
+        "bob@example.org"
+      ],
+      "createdAt": "2026-12-12T22:27:44.037Z",
+      "updatedAt": "2026-12-12T22:27:44.037Z",
+      "tags": [
+        "supplier"
+      ],
+      "org": 42
+    },
+    "52e2cd89-79e3-4bf5-82ba-c94a69f4dcd8": {
+      "id": "52e2cd89-79e3-4bf5-82ba-c94a69f4dcd8",
+      "addresses": [
+        "zoe@nowak.example"
+      ],
+      "createdAt": "2026-12-12T22:27:44.044Z",
+      "updatedAt": "2026-12-12T22:27:44.044Z",
+      "displayName": "Zoe Nowak",
+      "displayNameFrom": "import",
+      "org": "Nowak GmbH",
+      "notes": "From the card."
+    }
+  },
+  "x-store": "unknown top-level key"
+}

@@ -1,0 +1,117 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+# A force-push to a PR supersedes its own run; every commit on main runs to completion.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+# The checks only read the repository.
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  # ~145 test binaries each link the whole dependency graph: without debug info they fit a hosted runner's disk.
+  CARGO_PROFILE_DEV_DEBUG: "0"
+  CARGO_INCREMENTAL: "0"
+
+jobs:
+  commits:
+    # release-please builds versions and release notes from commit subjects; an unparseable one is lost.
+    # Same script as the local lefthook commit-msg hook.
+    name: Commit messages
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+      - name: Validate Conventional Commits
+        env:
+          BASE: ${{ github.event.pull_request.base.sha }}
+          HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          status=0
+          for sha in $(git rev-list "$BASE..$HEAD"); do
+            git log -1 --format=%B "$sha" > "$RUNNER_TEMP/msg"
+            if ! ./scripts/check-commit-msg.sh "$RUNNER_TEMP/msg"; then
+              echo "::error::$(git log -1 --format='%h %s' "$sha")"
+              status=1
+            fi
+          done
+          exit $status
+
+  deny:
+    # Licenses, security advisories and dependency sources (deny.toml).
+    name: Dependencies
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: EmbarkStudios/cargo-deny-action@v2
+
+  actions:
+    # Workflow expressions have no compiler; actionlint type-checks them and shellchecks run blocks.
+    name: Workflow lint
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: actionlint
+        run: |
+          bash <(curl -fsSL https://raw.githubusercontent.com/rhysd/actionlint/main/scripts/download-actionlint.bash)
+          ./actionlint -color
+
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      # Hosted Linux runners have ~14 GB free; the preinstalled SDKs this job never uses take ~30 GB.
+      - name: Free disk space
+        if: runner.os == 'Linux'
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
+          df -h /
+
+      - name: Install Rust
+        run: rustup toolchain install stable --profile minimal --component rustfmt,clippy && rustup default stable
+
+      - name: Format
+        run: cargo fmt --all --check
+
+      - name: Clippy
+        run: cargo clippy --workspace --all-targets --locked -- -D warnings
+
+      # The suite starts many fake servers and extraction children; the process cap keeps a runaway from
+      # exhausting the runner, as it does on a developer machine.
+      - name: Test
+        run: |
+          ulimit -u 900
+          cargo test --workspace --locked
+          df -h .
+
+      # Time bounds that apply to the binary users run (the risk scan's 5 s for 12,000 results) are checked on an
+      # optimized build; the debug run above only checks them loosely.
+      - name: Performance-bound tests (release)
+        run: cargo test --release --locked -p pmb-core --lib mail_security
+
+      - name: Packaging script tests
+        run: python3 -m unittest discover -s packaging -p 'test_*.py'
+
+      - name: Owner-derived files match Cargo.toml
+        run: python3 packaging/pack.py sync --check
+
+      - name: docs/cli.md matches the binary's help
+        if: matrix.os == 'ubuntu-latest'
+        run: python3 packaging/pack.py cli-docs --check --bin target/debug/proton-mail-mcp

@@ -1,0 +1,101 @@
+# Decisions
+
+The TypeScript app `proton-mail-bridge-client` (2.22.1) is the reference. These records are the source of truth for the port.
+
+## ADR-001: Port everything into one standalone Rust binary
+Status: accepted (2026-12-12)
+Context: The goal is to retire the TypeScript repo and own the Proton Bridge client in Rust, then improve how mail is indexed.
+Decision: One Rust binary replaces the npm package: the CLI (`proton-mail-bridge`, `proton-mail-bridge-client`), the MCP stdio server (`proton-mail-bridge-mcp`, also `proton-mail-bridge mcp`), and the packaging the repo ships (Homebrew formula, MCPB bundle). No Node at run time. The binary names are superseded by ADR-019.
+Consequences: Every dependency needs a Rust replacement (see `research/`). The TypeScript repo stays only as a reference until cutover.
+
+## ADR-002: Interfaces stay compatible
+Status: accepted (2026-12-12)
+Context: Existing installs (Claude Desktop config, scripts, data directories) must keep working.
+Decision: Keep identical: `PROTONMAIL_*` environment variables (with `_FILE` and `_COMMAND` secret sources), config files, the data directory layout, the SQLite index schema, the audit log format and its hash chain, CLI commands and flags, MCP tool, prompt and resource names and their input schemas (`contract/mcp-surface.json`).
+Consequences: A data directory written by the TypeScript app opens in the Rust app and back. Index schema changes wait until parity (ADR-006).
+
+## ADR-003: Equivalence bar is the Proton connection behavior, not byte-identical output
+Status: accepted (2026-12-12)
+Context: Only the base behavior against Proton Bridge has to stay the same.
+Decision: The Rust app must do the same things to the mailbox and the index (which messages are listed, searched, read, flagged, moved, deleted, drafted and sent; what is stored) as the original. Text output, wording and formatting may differ. rust-anything's per-unit napi bridging and byte-exact `gate` are not used: 168 of the core's 431 exports cannot cross the bridge, and a byte-exact bar is not the requirement.
+Consequences: Proof is an end-to-end suite (ADR-005) plus the parity checklist, not per-unit recordings.
+
+## ADR-004: Built in a new folder, its own repository
+Status: accepted (2026-12-12)
+Context: The user will turn this folder into its own repository.
+Decision: The Rust app lives in `proton-mail-bridge-rs/`. The TypeScript reference is a separate checkout, used only to compare behaviour.
+Consequences: No `rust/` folder in the original; rust-anything whole-app commands that need it are not used.
+
+## ADR-005: Ground truth from fake servers and a read-only real Bridge
+Status: accepted (2026-12-12)
+Context: The reference's tests start fake IMAP and SMTP servers; the user's real Bridge is available.
+Decision: Writes (send, move, delete, flags, drafts, folders) are proven against fake IMAP/SMTP servers. Real-Bridge runs read credentials from a file outside both repositories and always use `PROTONMAIL_MODE=read-only`; the password is never written to the repository or printed.
+Consequences: Nothing is sent, moved or deleted on the real mailbox by the port's checks.
+
+## ADR-006: Done means feature parity
+Status: accepted (2026-12-12)
+Context: The user decides "done" by parity, with no intermediate checkpoints.
+Decision: Done when every item in `docs/PARITY.md` (CLI commands, MCP tools, prompts, resources, environment variables) is implemented in Rust and covered by a test, the end-to-end suite passes against the fake servers, and read-only commands agree with the reference on the real Bridge.
+Consequences: Work continues without stops until then. Indexing improvements start after parity.
+
+## ADR-007: Node is irrelevant to the Rust app
+Status: accepted (2026-12-12)
+Context: The reference asks for Node >= 24; this machine has 22.
+Decision: The reference runs on whatever Node is installed (22 builds and runs its suite). The Rust app needs no Node.
+Consequences: None for the port.
+
+## ADR-008: After parity, the Rust app owns the index format
+Status: accepted (2026-12-13)
+Context: The post-parity features (ADR-009 to ADR-014) need new tables and columns in `mail-index.sqlite`.
+Decision: Once parity is reached, the index schema version moves forward. The Rust app migrates an index written by the TypeScript app on first open (rebuilding the full-text table); the TypeScript app is retired and is no longer expected to read the new index. Every other store in the data directory keeps ADR-002.
+Consequences: Supersedes ADR-002 for `mail-index.sqlite` only. The index is a cache of the mailbox: it can always be rebuilt from Bridge.
+
+## ADR-009: Index performance, thread graph and semantic links
+Status: accepted (2026-12-13)
+Decision: (1) Fix the quadratic snapshot write: full-text rows keyed by the message rowid (no scan on delete), incremental updates. Goal: 20k messages indexed in seconds (bench/index-workload). (2) Store reply chains as an explicit graph (message → parent → children, thread roots) so threads, follow-ups and "who replied to whom" are direct queries. (3) Semantic "related emails" links from embeddings, built only when an embeddings endpoint is configured (the existing PROTONMAIL_EMBEDDINGS_URL); without one the feature is off, never a remote call by default.
+
+## ADR-010: Built-in OCR
+Status: accepted (2026-12-13)
+Decision: OCR of images and image-only PDF pages runs inside the binary with a pure-Rust engine (`ocrs`). PROTONMAIL_OCR_COMMAND still overrides it. OCR text is indexed for search when attachment indexing is on.
+
+## ADR-011: Per-email metadata, searchable
+Status: accepted (2026-12-13)
+Decision: The index stores, per message: every header; extracted entities (amounts, dates and deadlines, order/invoice/tracking numbers, phone numbers, postal addresses); every link with its anchor text and role (button, unsubscribe, confirm, track…); attachment details (type, size, pages, extracted text). Search tools can filter and match on all of them.
+
+## ADR-012: Clean body text and actionable links
+Status: accepted (2026-12-13)
+Decision: Each message gets a cleaned body: HTML stripped of boilerplate (tracking pixels, footers, legal text, quoted history), keeping the meaningful text and the call-to-action links. Search runs over it, and a tool option returns the cleaned text and its links (e.g. "the link of the Confirm button") on request.
+
+## ADR-013: Contact lists and sending to them
+Status: accepted (2026-12-13)
+Decision: Named contact lists (groups) built from saved contacts, with tools to create, edit, list and send to a list. Sends to a list go through the same gates as every send (mode, approval, delegation, restrict-outbound, undo window).
+
+## ADR-014: AI-decided filing
+Status: accepted (2026-12-13)
+Decision: The AI classifies emails against criteria the user states; a tool applies the resulting labels and moves in one batched call that is dry-run by default, gated like bulk actions, and undoable (undo journal). No automatic rule engine changes in this feature.
+
+## ADR-015: Warm Bridge sessions and fast label lookup
+Status: accepted (2026-12-13)
+Context: Reading one message looks up its labels by opening up to 20 `Labels/*` folders on Bridge. Bridge is slow to open a folder on a cold session (seconds each). The reference stops waiting on a timed-out command but keeps the session (logout after it finishes), so its later reads are fast; the first Rust port dropped the socket on every timeout and started cold each time (8–20 s per read on the user's mailbox).
+Decision: First match the reference (a timed-out command finishes, then the session is logged out gracefully, never cut mid-command). Then improve on it: keep a long-lived warm session per account (reused across calls, kept alive while idle), answer label membership from data already known (the local index when it is current for that message, and a per-label-folder membership cache invalidated by that folder's UIDVALIDITY/UIDNEXT/EXISTS, never by a guessed TTL), and run the remaining live lookups concurrently on a small connection pool within the reference's time limits.
+Consequences: Labels shown are never staler than the folder state Bridge reports. Proven by fake-Bridge tests counting EXAMINE/CONNECT per call and by live read-only timing against the reference.
+
+## ADR-016: Remote MCP over HTTP with OAuth, scopes per safety mode
+Status: accepted (2026-12-14)
+Context: Claude (claude.ai and other remote MCP clients) reaches a server only over public HTTPS with OAuth. Where it runs (homelab, a VPS, a laptop) is the deployer's choice, not this repo's.
+Decision: The binary can serve MCP over Streamable HTTP besides stdio. Over HTTP it is an OAuth 2.1 protected resource (MCP authorization spec): it publishes RFC 9728 protected-resource metadata naming the configured authorization server, answers 401 with `WWW-Authenticate` pointing at it, and validates bearer JWTs from any OpenID Connect provider (issuer, audience = this resource, expiry, signature via the issuer's JWKS with key rotation). Token scopes pick the safety mode per session (read → read-only, draft → drafts, assist → assisted, send → full), never looser than the server's own configured mode. No deployment code (reverse proxy, IdP setup) lives here; docs show a generic OIDC setup and an Authentik example. Plain HTTP without OAuth is refused except on a loopback address with an explicit opt-in for local testing.
+Consequences: Anyone holding a valid token for this resource gets the mode its scopes allow; the IdP's user/group policy is the access control.
+
+## ADR-017: Onboarding indexes in the background
+Status: accepted (2026-12-14)
+Decision: Once setup has a working Bridge connection it starts the first full index of the mailbox in the background and shows progress (folders, percent, ETA) instead of waiting; tools work meanwhile and say how complete the index is; setup ends with a summary.
+
+## ADR-018: The repository
+Status: accepted (2026-12-14)
+Decision: A private GitHub repository `proton-mail-bridge-rs` on the user's account (renamed `proton-mail-mcp` by ADR-019). The original project's MIT license and copyright notice are kept, with the port's own notice added.
+
+## ADR-019: Renamed to proton-mail-mcp, one binary
+Status: accepted (2026-12-15)
+Context: The repository goes public. "Proton Mail Bridge" is the name of Proton's own app, so a third-party project carrying it invites confusion and trademark trouble; three binary names (ADR-001) also meant three names to document.
+Decision: The project, Cargo package, repository and release artifacts are `proton-mail-mcp`, and it ships one binary of that name: the CLI, with `proton-mail-mcp mcp` (stdio) and `proton-mail-mcp mcp --http` as the server. The MCP serverInfo name is `proton-mail-mcp`; tool, prompt and resource names do not change. The version restarts at 1.0.0 and the update check asks this repository's GitHub releases.
+Consequences: `proton-mail-bridge`, `proton-mail-bridge-client` and `proton-mail-bridge-mcp` are gone; scripts, cron jobs and Claude Code entries that call them must use `proton-mail-mcp`. `setup-claude-desktop` and `claude install` move a Claude Desktop entry under the old key `proton-mail-bridge` to `proton-mail-mcp`, pointing at this binary and keeping its env, and leave no duplicate. `PROTONMAIL_*` variables, the data directory `~/.proton-mail-bridge-client` and every on-disk file name stay as they are (ADR-002).

@@ -1,0 +1,14 @@
+# Default owner for everything in the repo.
+* @amodelaweb
+
+# The trust boundary: what a session may do, and who may open one.
+/crates/core/src/runtime_policy.rs  @amodelaweb
+/crates/core/src/mail_security.rs   @amodelaweb
+/crates/app/src/oauth.rs            @amodelaweb
+/crates/app/src/http.rs             @amodelaweb
+
+# The release machinery. A change here alters how versions are cut and what users download.
+/.github/workflows/release.yml   @amodelaweb
+/release-please-config.json      @amodelaweb
+/.release-please-manifest.json   @amodelaweb
+/packaging/                      @amodelaweb

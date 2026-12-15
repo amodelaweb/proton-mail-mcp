@@ -1,0 +1,30 @@
+{
+  "version": 1,
+  "items": {
+    "7c15cca7-f842-4e8c-8b64-408d577068ee": {
+      "id": "7c15cca7-f842-4e8c-8b64-408d577068ee",
+      "name": "welcome",
+      "subject": "Hi {{imię}}",
+      "body": "<p>{{order.id}} 😀</p>",
+      "isHtml": true,
+      "variables": [
+        "imię",
+        "order.id"
+      ],
+      "createdAt": "2026-12-12T22:23:19.629Z",
+      "futureField": "kept"
+    },
+    "428027f1-459c-4aa3-8efd-6bc4494bdb4b": {
+      "id": "428027f1-459c-4aa3-8efd-6bc4494bdb4b",
+      "name": "plain",
+      "subject": "s",
+      "body": "b",
+      "isHtml": false,
+      "variables": [],
+      "createdAt": "2026-12-12T22:23:19.639Z"
+    }
+  },
+  "futureTopLevel": {
+    "x": 1
+  }
+}

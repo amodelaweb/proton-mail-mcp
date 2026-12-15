@@ -1,0 +1,66 @@
+{
+  "journals": [
+    {
+      "id": "undo-630e1a78",
+      "tool": "bulk_move",
+      "createdAt": "2026-12-01T10:00:00.000Z",
+      "status": "done",
+      "items": [
+        {
+          "emailId": "INBOX::1",
+          "folder": "INBOX",
+          "messageId": "<m1@example.com>",
+          "flagsBefore": [
+            "\\Seen"
+          ],
+          "ok": true,
+          "movedTo": {
+            "folder": "Archive",
+            "emailId": "Archive::9",
+            "futureMovedField": true
+          },
+          "labelsAdded": [
+            "Work"
+          ],
+          "futureItemField": 1
+        }
+      ],
+      "futureField": "kept"
+    },
+    {
+      "id": "undo-d50c96b4",
+      "tool": "bulk_delete",
+      "createdAt": "2026-12-01T10:00:00.000Z",
+      "status": "pending",
+      "items": [
+        {
+          "emailId": "INBOX::2",
+          "folder": "INBOX"
+        }
+      ],
+      "irreversible": "permanent delete"
+    },
+    {
+      "id": "undo-ee3d96b7",
+      "tool": "bulk_update_flags",
+      "createdAt": "2026-12-01T10:00:00.000Z",
+      "status": "undoing",
+      "items": [
+        {
+          "emailId": "INBOX::3",
+          "folder": "INBOX",
+          "ok": false,
+          "error": "gone",
+          "flagsAdded": [
+            "\\Flagged"
+          ],
+          "flagsRemoved": [],
+          "irreversible": [
+            "forwarded to x@example.com"
+          ]
+        }
+      ],
+      "undoStartedAt": "2026-12-01T10:00:00.000Z"
+    }
+  ]
+}

@@ -1,0 +1,42 @@
+{
+  "cleanBody": {
+    "text": "Hi team,\n\nThe invoice is due 12/20. Please pay USD 450.00 before then.\nReference no. REF-88213\n\nDetails: https://billing.example.com/invoices/88213.\n\nThanks,\nLee",
+    "source": "text"
+  },
+  "links": [
+    {
+      "href": "https://billing.example.com/invoices/88213",
+      "text": "",
+      "role": "invoice"
+    }
+  ],
+  "entities": [
+    {
+      "kind": "date",
+      "value": "2026-12-20",
+      "text": "12/20",
+      "start": 29,
+      "end": 34,
+      "deadline": true
+    },
+    {
+      "kind": "amount",
+      "value": "450.00",
+      "text": "USD 450.00",
+      "start": 47,
+      "end": 57,
+      "currency": "USD"
+    },
+    {
+      "kind": "referenceNumber",
+      "value": "REF-88213",
+      "text": "REF-88213",
+      "start": 85,
+      "end": 94
+    }
+  ],
+  "headers": [],
+  "headerSummary": {
+    "authentication": {}
+  }
+}

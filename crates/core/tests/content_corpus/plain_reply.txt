@@ -1,0 +1,17 @@
+Hi team,
+
+The invoice is due 12/20. Please pay USD 450.00 before then.
+Reference no. REF-88213
+
+Details: https://billing.example.com/invoices/88213.
+
+Thanks,
+Lee
+
+-- 
+Lee Park | Finance
+Phone: +1 415 555 0101
+
+On Mon, Dec 8, 2026 at 10:00 AM, Kim <kim@example.com> wrote:
+> Do we have the invoice yet?
+> https://old.example.com/thread

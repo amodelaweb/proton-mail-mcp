@@ -1,0 +1,18 @@
+Return-Path: <bounce@mail.example.com>
+Authentication-Results: mx.proton.me; dkim=fail header.d=other.com; dkim=pass header.d=example.com;
+	spf=pass smtp.mailfrom=mail.example.com; dmarc=pass (p=reject) header.from=example.com
+Authentication-Results: relay.example.net; spf=fail
+Received-SPF: pass (mx.proton.me: domain of mail.example.com designates 1.2.3.4)
+From: =?UTF-8?B?Sm9zw6kgR2FyY8OtYQ==?= <news@example.com>
+Subject: =?ISO-8859-1?Q?R=E9sum=E9_of_the?= =?ISO-8859-1?Q?_week?=
+List-Id: Example News <news.example.com>
+List-Unsubscribe: <mailto:unsub@example.com?subject=unsubscribe>,
+ <https://example.com/unsub/abc>
+List-Unsubscribe-Post: List-Unsubscribe=One-Click
+X-Mailer: Acme Mailer 4.2
+Auto-Submitted: auto-generated; type=notice
+Precedence: Bulk
+X-Custom: one
+x-custom: two
+
+Body is not a header: really

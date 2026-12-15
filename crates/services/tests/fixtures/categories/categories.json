@@ -1,0 +1,44 @@
+{
+  "x-store": "unknown top-level key",
+  "categories": [
+    {
+      "name": "Receipts",
+      "description": "Invoices and orders.",
+      "x-colour": "green",
+      "senders": [
+        "@shop.example",
+        "billing@acme.example"
+      ],
+      "keywords": [
+        "invoice",
+        "faktur"
+      ],
+      "label": "Receipts",
+      "automated": true,
+      "createdAt": "2026-12-12T22:27:32.378Z",
+      "updatedAt": "2026-12-12T22:27:32.399Z"
+    },
+    {
+      "name": "People",
+      "automated": false,
+      "knownContact": true,
+      "createdAt": "2026-12-12T22:27:32.390Z",
+      "keywords": "not a list"
+    }
+  ],
+  "learned": [
+    {
+      "sender": "pat@client.example",
+      "category": "people",
+      "weight": 1,
+      "x-source": "hand",
+      "at": "2026-12-12T22:27:32.411Z"
+    },
+    {
+      "sender": "deals@shop.example",
+      "category": "receipts",
+      "weight": 1,
+      "at": "2026-12-12T22:27:32.423Z"
+    }
+  ]
+}

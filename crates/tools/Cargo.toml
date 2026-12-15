@@ -1,0 +1,52 @@
+[package]
+name = "pmb-tools"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+
+[lints]
+workspace = true
+
+[dependencies]
+pmb-core.workspace = true
+pmb-mail.workspace = true
+pmb-index.workspace = true
+pmb-services.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+futures.workspace = true
+chrono.workspace = true
+regex.workspace = true
+url.workspace = true
+percent-encoding.workspace = true
+base64.workspace = true
+indexmap.workspace = true
+# Only the model types (Tool) for the tool list; the server lives in crates/app.
+rmcp.workspace = true
+# The embedding endpoint (PROTONMAIL_EMBEDDINGS_URL); research has no HTTP client yet.
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls"] }
+
+[features]
+# Test seams (drafts::testing) for the integration tests; never on in the app.
+testing = []
+
+[dev-dependencies]
+# The integration tests get the test seams.
+pmb-tools = { path = ".", features = ["testing"] }
+pmb-extract.workspace = true
+tempfile.workspace = true
+pmb-mail = { workspace = true, features = ["testing"] }
+cpu-time = "1"
+
+# Attachment text extraction re-runs the test binary as its worker, so these tests have their own main.
+[[test]]
+name = "attachments_extract"
+harness = false
+
+# Enrichment reads PDF page counts in the extraction worker: same own-main setup as attachments_extract.
+[[test]]
+name = "enrich_extract"
+harness = false

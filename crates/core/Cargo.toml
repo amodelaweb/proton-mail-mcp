@@ -1,0 +1,41 @@
+[package]
+name = "pmb-core"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+
+[lints]
+workspace = true
+
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+chrono.workspace = true
+regex.workspace = true
+fancy-regex.workspace = true
+sha2.workspace = true
+hex.workspace = true
+base64.workspace = true
+url.workspace = true
+rustls.workspace = true
+chrono-tz = "0.10"
+unicode-normalization = "0.1"
+encoding_rs = "0.8"
+webpki-roots = "1"
+htmd = "0.7"
+ammonia = "4"
+scraper = { version = "0.29", default-features = false }
+ego-tree = "0.11"
+futures.workspace = true
+tokio.workspace = true
+uuid.workspace = true
+
+[target.'cfg(unix)'.dependencies]
+rustix = { version = "1", features = ["fs", "process"] }
+
+[dev-dependencies]
+rcgen = "0.14"
+cpu-time = "1"
+tempfile.workspace = true

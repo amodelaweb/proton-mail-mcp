@@ -1,0 +1,11 @@
+View this email in your browser: https://news.example.org/web/55
+
+MONTHLY UPDATE
+
+We shipped dark mode and faster search this month.
+Try it now: https://app.example.org/login
+
+--------
+You received this email because you subscribed to updates.
+Unsubscribe: https://news.example.org/unsub?id=55
+Example Org, PO Box 1234, Portland, OR 97201

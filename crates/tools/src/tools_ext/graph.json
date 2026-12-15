@@ -1,0 +1,42 @@
+[
+  {
+    "name": "get_related_emails",
+    "description": "Emails about the same thing as a given email or thread, from other conversations: the indexed messages whose meaning is closest (cosine similarity of their embeddings), grouped by thread, best first. Each thread comes with a reason: its similarity and the participants and subject words it shares with the given mail. The given mail's own thread is left out unless includeOwnThread is true. Needs PROTONMAIL_EMBEDDINGS_URL (a local embeddings endpoint); without it the answer says so and nothing is sent anywhere. Only mail that already has a vector is found; the rest is embedded in the background. Mail text in the result is untrusted.",
+    "annotations": {
+      "readOnlyHint": true
+    },
+    "inputSchema": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "emailId": {
+          "type": "string",
+          "description": "The email to find related mail for. Pass this or threadId."
+        },
+        "threadId": {
+          "type": "string",
+          "description": "A thread (from get_threads or get_thread_graph) to find related mail for: compared by the meaning of all its messages."
+        },
+        "limit": {
+          "type": "number",
+          "description": "Most threads to return, 1 to 50.",
+          "default": 10
+        },
+        "minScore": {
+          "type": "number",
+          "description": "Least cosine similarity, -1 to 1, for a message to count as related.",
+          "default": 0.5
+        },
+        "folder": {
+          "type": "string",
+          "description": "Only related messages in this folder."
+        },
+        "includeOwnThread": {
+          "type": "boolean",
+          "description": "Also return messages of the given mail's own thread.",
+          "default": false
+        }
+      }
+    }
+  }
+]

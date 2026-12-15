@@ -1,0 +1,119 @@
+{
+  "cleanBody": {
+    "text": "# Tu factura de diciembre\n\nHola Andrés, gracias por ser parte de nuestra comunidad.\n\nFactura No. FE-889120\n\nPlan Hogar 300 Mbps $ 129.900\nIVA $ 24.681\nTotal a pagar $ 154.581\n\nFecha límite de pago: 05/01/2027. Si pagas antes del 28 de diciembre recibes un descuento de $ 5.000.\n\nReferencia de pago: 7700123456\n\n¿Dudas? Llámanos al 601 444 1234 o escríbenos por WhatsApp +57 300 555 1234.\n\nPagar ahora\n\nDescargar factura",
+    "source": "html"
+  },
+  "links": [
+    {
+      "href": "https://pagos.telecomandina.com.co/pagar?ref=7700123456",
+      "text": "Pagar ahora",
+      "role": "button",
+      "button": true
+    },
+    {
+      "href": "https://www.telecomandina.com.co/factura/FE-889120.pdf",
+      "text": "Descargar factura",
+      "role": "invoice"
+    },
+    {
+      "href": "https://www.telecomandina.com.co/baja",
+      "text": "cancelar la suscripción",
+      "role": "unsubscribe"
+    }
+  ],
+  "entities": [
+    {
+      "kind": "invoiceNumber",
+      "value": "FE-889120",
+      "text": "FE-889120",
+      "start": 98,
+      "end": 107
+    },
+    {
+      "kind": "amount",
+      "value": "129900",
+      "text": "$ 129.900",
+      "start": 129,
+      "end": 138,
+      "currency": "COP"
+    },
+    {
+      "kind": "amount",
+      "value": "24681",
+      "text": "$ 24.681",
+      "start": 143,
+      "end": 151,
+      "currency": "COP"
+    },
+    {
+      "kind": "amount",
+      "value": "154581",
+      "text": "$ 154.581",
+      "start": 166,
+      "end": 175,
+      "currency": "COP"
+    },
+    {
+      "kind": "date",
+      "value": "2027-01-05",
+      "text": "05/01/2027",
+      "start": 200,
+      "end": 210,
+      "deadline": true
+    },
+    {
+      "kind": "date",
+      "value": "2026-12-28",
+      "text": "28 de diciembre",
+      "start": 231,
+      "end": 246,
+      "deadline": true
+    },
+    {
+      "kind": "amount",
+      "value": "5000",
+      "text": "$ 5.000",
+      "start": 271,
+      "end": 278,
+      "currency": "COP"
+    },
+    {
+      "kind": "referenceNumber",
+      "value": "7700123456",
+      "text": "7700123456",
+      "start": 301,
+      "end": 311
+    },
+    {
+      "kind": "phone",
+      "value": "6014441234",
+      "text": "601 444 1234",
+      "start": 335,
+      "end": 347
+    },
+    {
+      "kind": "phone",
+      "value": "+573005551234",
+      "text": "+57 300 555 1234",
+      "start": 375,
+      "end": 391
+    }
+  ],
+  "headers": [
+    {
+      "name": "From",
+      "value": "Facturación Electrónica <facturacion@telecomandina.com.co>"
+    },
+    {
+      "name": "Subject",
+      "value": "Factura electrónica FE-889120"
+    },
+    {
+      "name": "Content-Type",
+      "value": "text/html; charset=utf-8"
+    }
+  ],
+  "headerSummary": {
+    "authentication": {}
+  }
+}

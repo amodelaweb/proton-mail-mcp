@@ -1,0 +1,12 @@
+{
+  "cleanBody": {
+    "text": "Release notes for version 2.10.3 are out; we fixed 24/7 monitoring and 10/10 tests pass.\nMay I ask you to look at room 101 in case 2026 brings changes? Order 2 items max.\nThe ticket price for 2025 rose by +5 points. Call me maybe.\nOur office hours are 9-5, and the code 123-456 is not a phone.\nToday we celebrate. Pay attention on the 3rd floor.",
+    "source": "text"
+  },
+  "links": [],
+  "entities": [],
+  "headers": [],
+  "headerSummary": {
+    "authentication": {}
+  }
+}

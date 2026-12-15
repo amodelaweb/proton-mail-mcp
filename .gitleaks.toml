@@ -1,0 +1,6 @@
+[extend]
+useDefault = true
+
+[allowlist]
+description = "Test fixtures with random lock ids, not secrets"
+paths = ['''crates/services/tests/fixtures/sync-leader/background-sync\.lock''']

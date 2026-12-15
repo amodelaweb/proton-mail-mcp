@@ -1,0 +1,95 @@
+{
+  "plans": [
+    {
+      "id": "plan-d6bfa435",
+      "createdAt": "2026-12-01T10:00:00.000Z",
+      "items": [
+        {
+          "emailId": "INBOX::1",
+          "from": "a@x.example",
+          "subject": "Zażółć 😀",
+          "action": "archive",
+          "reason": "newsletter",
+          "source": "scan",
+          "wasRead": false,
+          "n": 1,
+          "futureItemField": "x"
+        },
+        {
+          "emailId": "INBOX::2",
+          "from": "b@x.example",
+          "subject": "S2",
+          "action": "move",
+          "target": "Folders/Work",
+          "reason": "r",
+          "source": "client",
+          "n": 2
+        },
+        {
+          "emailId": "INBOX::3",
+          "from": "c@x.example",
+          "subject": "S3",
+          "action": "label",
+          "target": "Work",
+          "reason": "r",
+          "source": "category",
+          "hadLabel": false,
+          "n": 3
+        }
+      ],
+      "status": "applied",
+      "appliedAt": "2026-12-01T10:00:00.000Z",
+      "applied": [
+        {
+          "n": 1,
+          "ok": true,
+          "undo": {
+            "kind": "move",
+            "emailId": "Archive::5",
+            "backTo": "INBOX",
+            "futureUndoField": true
+          }
+        },
+        {
+          "n": 2,
+          "ok": true,
+          "notUndoable": "no new id"
+        },
+        {
+          "n": 3,
+          "ok": true,
+          "undo": {
+            "kind": "unlabel",
+            "emailId": "INBOX::3",
+            "label": "Work"
+          },
+          "undone": true
+        }
+      ],
+      "futureField": 1
+    },
+    {
+      "id": "plan-c47661f5",
+      "createdAt": "2026-12-01T10:00:00.000Z",
+      "items": [
+        {
+          "emailId": "INBOX::4",
+          "from": "e@x.example",
+          "subject": "S4",
+          "action": "mark_read",
+          "reason": "r",
+          "source": "client",
+          "n": 1
+        }
+      ],
+      "status": "open"
+    }
+  ],
+  "declined": [
+    {
+      "sender": "d@x.example",
+      "at": "2026-12-01T10:00:00.000Z",
+      "futureDeclinedField": null
+    }
+  ]
+}

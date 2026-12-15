@@ -1,0 +1,46 @@
+{
+  "cleanBody": {
+    "text": "## Invitation: Quarterly review\n\nWhen: Thursday 18 December 2026 10:00 – 11:00 (CET)\n\nGoing? Yes - No - Maybe\n\nMore options\n\nAdd to calendar",
+    "source": "html"
+  },
+  "links": [
+    {
+      "href": "https://calendar.google.com/calendar/event?action=RESPOND&eid=abc&rst=1",
+      "text": "Yes",
+      "role": "calendar"
+    },
+    {
+      "href": "https://calendar.google.com/calendar/event?action=RESPOND&eid=abc&rst=2",
+      "text": "No",
+      "role": "calendar"
+    },
+    {
+      "href": "https://calendar.google.com/calendar/event?action=RESPOND&eid=abc&rst=3",
+      "text": "Maybe",
+      "role": "calendar"
+    },
+    {
+      "href": "https://calendar.google.com/calendar/event?action=VIEW&eid=abc",
+      "text": "More options",
+      "role": "calendar"
+    },
+    {
+      "href": "https://example.com/invite.ics",
+      "text": "Add to calendar",
+      "role": "calendar"
+    }
+  ],
+  "entities": [
+    {
+      "kind": "date",
+      "value": "2026-12-18",
+      "text": "18 December 2026",
+      "start": 48,
+      "end": 64
+    }
+  ],
+  "headers": [],
+  "headerSummary": {
+    "authentication": {}
+  }
+}

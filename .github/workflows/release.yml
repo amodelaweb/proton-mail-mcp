@@ -1,0 +1,226 @@
+name: Release
+
+# Every push to main updates release-please's standing release PR (version bump + CHANGELOG from Conventional
+# Commits). Merging that PR tags the version and creates the GitHub release; this workflow then builds every
+# target and attaches the archives, .mcpb bundles, checksums, the Homebrew formula and server.json, adds install
+# instructions to the release notes, updates the tap and publishes server.json to the MCP Registry.
+#
+# Manual run (workflow_dispatch with a tag): rebuild and re-attach the assets of an existing release.
+#
+# Secrets:
+#   RELEASE_PLEASE_TOKEN  optional. A PR opened with GITHUB_TOKEN does not trigger CI; a fine-grained PAT
+#                         (contents + pull-requests: write) lets CI run on the release PR.
+#   HOMEBREW_TAP_TOKEN    optional. Fine-grained PAT with contents: write on amodelaweb/homebrew-tap.
+#                         Without it the formula is only attached to the release.
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Existing release tag to rebuild, e.g. v1.0.0
+        required: true
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+permissions:
+  contents: write
+  pull-requests: write
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  release-please:
+    name: 🚀 Release Please
+    if: github.event_name == 'push'
+    runs-on: ubuntu-latest
+    outputs:
+      release_created: ${{ steps.release.outputs.release_created }}
+      tag_name: ${{ steps.release.outputs.tag_name }}
+      pr_branch: ${{ steps.release.outputs.pr && fromJSON(steps.release.outputs.pr).headBranchName }}
+    steps:
+      - uses: googleapis/release-please-action@v5
+        id: release
+        with:
+          config-file: release-please-config.json
+          manifest-file: .release-please-manifest.json
+          token: ${{ secrets.RELEASE_PLEASE_TOKEN || secrets.GITHUB_TOKEN }}
+
+  lockfile:
+    # release-please bumps the version in Cargo.toml but not Cargo.lock, and every build uses --locked.
+    name: 🔒 Sync Cargo.lock on the release PR
+    needs: release-please
+    if: needs.release-please.outputs.pr_branch != ''
+    runs-on: ubuntu-latest
+    steps:
+      - name: 📂 Checkout the release PR
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.release-please.outputs.pr_branch }}
+          token: ${{ secrets.RELEASE_PLEASE_TOKEN || secrets.GITHUB_TOKEN }}
+      - name: 🔒 Update workspace versions in Cargo.lock
+        run: |
+          cargo update --workspace
+          if git diff --quiet Cargo.lock; then exit 0; fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git commit -am "chore: update Cargo.lock for the release"
+          git push
+
+  meta:
+    name: 🏷️ Resolve tag
+    needs: release-please
+    if: always() && (needs.release-please.outputs.release_created == 'true' || github.event_name == 'workflow_dispatch')
+    runs-on: ubuntu-latest
+    outputs:
+      tag: ${{ steps.tag.outputs.tag }}
+    steps:
+      - id: tag
+        env:
+          TAG: ${{ needs.release-please.outputs.tag_name || inputs.tag }}
+        run: echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+
+  build:
+    name: 🏗️ ${{ matrix.target }}
+    needs: meta
+    if: always() && needs.meta.result == 'success'
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: macos-latest
+            target: aarch64-apple-darwin
+          # Cross-compiled on the arm64 runner: Apple's toolchain builds both architectures.
+          - os: macos-latest
+            target: x86_64-apple-darwin
+          - os: ubuntu-latest
+            target: x86_64-unknown-linux-gnu
+          - os: ubuntu-24.04-arm
+            target: aarch64-unknown-linux-gnu
+          - os: windows-latest
+            target: x86_64-pc-windows-msvc
+    runs-on: ${{ matrix.os }}
+    steps:
+      - name: 📂 Checkout the tag
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.meta.outputs.tag }}
+
+      - name: 🦀 Install Rust
+        shell: bash
+        run: rustup toolchain install stable --profile minimal --target ${{ matrix.target }} && rustup default stable
+
+      - name: ✅ Tag matches the workspace version
+        shell: bash
+        env:
+          TAG: ${{ needs.meta.outputs.tag }}
+        run: test "$TAG" = "v$(python3 -c 'import tomllib;print(tomllib.load(open("Cargo.toml","rb"))["workspace"]["package"]["version"])')"
+
+      - name: 🏗️ Build
+        shell: bash
+        run: cargo build --release --locked -p proton-mail-mcp --target ${{ matrix.target }}
+
+      - name: 💨 Smoke test
+        # The x86_64 macOS binary is cross-built on an arm64 runner, which cannot run it.
+        if: matrix.target != 'x86_64-apple-darwin'
+        shell: bash
+        run: target/${{ matrix.target }}/release/proton-mail-mcp --version
+
+      - name: 📦 Package
+        shell: bash
+        run: |
+          python3 packaging/pack.py archive --target ${{ matrix.target }} --bin-dir target/${{ matrix.target }}/release
+          python3 packaging/pack.py mcpb --target ${{ matrix.target }} --bin-dir target/${{ matrix.target }}/release
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: dist-${{ matrix.target }}
+          path: dist/*
+          if-no-files-found: error
+
+  publish:
+    name: 📣 Publish
+    needs: [meta, build]
+    if: always() && needs.build.result == 'success'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      id-token: write   # MCP Registry sign-in (github-oidc)
+    env:
+      TAG: ${{ needs.meta.outputs.tag }}
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - name: 📂 Checkout the tag
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.meta.outputs.tag }}
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: dist-*
+          path: dist
+          merge-multiple: true
+
+      - name: 🍺 Formula and registry entry
+        run: |
+          base="${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/releases/download/${TAG}"
+          python3 packaging/pack.py formula --dist dist --base-url "$base" --out dist/proton-mail-mcp.rb
+          python3 packaging/pack.py server-json --dist dist --base-url "$base" --out dist/server.json
+
+      - name: 📎 Attach assets to the release
+        run: gh release upload "$TAG" dist/* --clobber
+
+      - name: 📝 Add install instructions to the release notes
+        run: |
+          notes="$(gh release view "$TAG" --json body --jq .body)"
+          marker="<!-- install -->"
+          case "$notes" in *"$marker"*) exit 0 ;; esac
+          readme="${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/blob/${TAG}/README.md"
+          {
+            printf '%s\n\n%s\n## Install\n\n' "$notes" "$marker"
+            printf -- '- **Homebrew (macOS, Linux):** `brew install amodelaweb/tap/proton-mail-mcp`\n'
+            printf -- '- **Claude Desktop:** download the `.mcpb` for your platform below and open it.\n'
+            printf -- '- **Any platform:** download the archive for your platform, put `proton-mail-mcp` on your `PATH`, run `proton-mail-mcp setup-claude-desktop`.\n\n'
+            printf 'Each archive has a `.sha256` next to it. Setup guide: [README](%s).\n' "$readme"
+          } > "$RUNNER_TEMP/notes.md"
+          gh release edit "$TAG" --notes-file "$RUNNER_TEMP/notes.md"
+
+      - name: 🍺 Update the Homebrew tap
+        env:
+          TAP_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}
+        run: |
+          if [ -z "$TAP_TOKEN" ]; then
+            echo "::notice::HOMEBREW_TAP_TOKEN not set; the formula is attached to the release only."
+            exit 0
+          fi
+          git clone --depth 1 "https://x-access-token:${TAP_TOKEN}@github.com/amodelaweb/homebrew-tap.git" tap
+          cp dist/proton-mail-mcp.rb tap/Formula/proton-mail-mcp.rb
+          cd tap
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add Formula/proton-mail-mcp.rb
+          if git diff --cached --quiet; then exit 0; fi
+          git commit -m "feat: proton-mail-mcp ${TAG#v}"
+          git push
+
+      - name: 🗂️ Publish to the MCP Registry
+        # Signs in with this workflow's GitHub OIDC token (namespace io.github.amodelaweb), so no secret is needed.
+        # The registry downloads the .mcpb bundles to check their hashes, which needs public release assets.
+        if: github.event.repository.private == false
+        run: |
+          curl -fsSL "https://github.com/modelcontextprotocol/registry/releases/latest/download/mcp-publisher_linux_amd64.tar.gz" \
+            | tar xz mcp-publisher
+          ./mcp-publisher login github-oidc
+          cd dist && ../mcp-publisher publish
+
+      - name: 📋 Summary
+        run: |
+          {
+            echo "### 📦 proton-mail-mcp ${TAG} published"
+            echo
+            echo "${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/releases/tag/${TAG}"
+          } >> "$GITHUB_STEP_SUMMARY"

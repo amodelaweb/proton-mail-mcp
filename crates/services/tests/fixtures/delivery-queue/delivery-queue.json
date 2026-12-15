@@ -1,0 +1,88 @@
+{
+  "version": 1,
+  "items": {
+    "10668e33-ed6f-48db-a437-dc925740bbab": {
+      "id": "10668e33-ed6f-48db-a437-dc925740bbab",
+      "kind": "scheduled_send",
+      "createdAt": "2026-12-12T23:51:43.368Z",
+      "sendAt": "2099-01-01T09:00:00.000Z",
+      "status": "pending",
+      "payload": {
+        "to": [
+          "a@example.com"
+        ],
+        "cc": [
+          "c@example.com"
+        ],
+        "subject": "Zażółć 😀",
+        "body": "later",
+        "isHtml": false,
+        "attachments": [
+          {
+            "filename": "a.txt",
+            "content": "aGk=",
+            "contentType": "text/plain"
+          }
+        ]
+      },
+      "sourceDraftId": "draft-1",
+      "sourceDraftStoreSlug": "other-account"
+    },
+    "d16949ea-c78b-4381-abe4-2e1b638d0e8a": {
+      "id": "d16949ea-c78b-4381-abe4-2e1b638d0e8a",
+      "kind": "undo_send",
+      "createdAt": "2026-12-12T23:51:43.379Z",
+      "sendAt": "2026-12-12T23:51:42.367Z",
+      "status": "sent",
+      "payload": {
+        "to": [
+          "b@example.com"
+        ],
+        "subject": "now",
+        "body": "b"
+      },
+      "ownerPid": 371,
+      "claimedAt": "2026-12-12T23:51:43.393Z",
+      "sentAt": "2026-12-12T23:51:43.400Z",
+      "sentMessageId": "<sent@example.com>",
+      "futureField": {
+        "kept": true
+      }
+    },
+    "99447546-acf0-4b8b-84e8-ba95c42ab4eb": {
+      "id": "99447546-acf0-4b8b-84e8-ba95c42ab4eb",
+      "kind": "undo_send",
+      "createdAt": "2026-12-12T23:51:43.407Z",
+      "sendAt": "2026-12-12T23:51:42.367Z",
+      "status": "failed",
+      "payload": {
+        "to": [
+          "d@example.com"
+        ],
+        "subject": "bad",
+        "body": "b"
+      },
+      "ownerPid": 371,
+      "claimedAt": "2026-12-12T23:51:43.415Z",
+      "failureReason": "SMTP send failed"
+    },
+    "dd87d9dc-b9ab-4526-9e23-a2595083d811": {
+      "id": "dd87d9dc-b9ab-4526-9e23-a2595083d811",
+      "kind": "undo_send",
+      "createdAt": "2026-12-12T23:51:43.431Z",
+      "sendAt": "2099-01-01T09:00:00.000Z",
+      "status": "canceled",
+      "payload": {
+        "to": [
+          "e@example.com"
+        ],
+        "subject": "no",
+        "body": "b"
+      }
+    }
+  },
+  "futureTopLevel": [
+    1,
+    2
+  ]
+}

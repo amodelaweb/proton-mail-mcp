@@ -1,0 +1,13 @@
+{
+  "cleanBody": {
+    "text": "deep text",
+    "source": "html",
+    "truncated": true
+  },
+  "links": [],
+  "entities": [],
+  "headers": [],
+  "headerSummary": {
+    "authentication": {}
+  }
+}

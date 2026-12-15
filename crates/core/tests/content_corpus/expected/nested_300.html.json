@@ -1,0 +1,18 @@
+{
+  "cleanBody": {
+    "text": "Still readable at depth 300.\n\nDeep link",
+    "source": "html"
+  },
+  "links": [
+    {
+      "href": "https://example.com/deep",
+      "text": "Deep link",
+      "role": "other"
+    }
+  ],
+  "entities": [],
+  "headers": [],
+  "headerSummary": {
+    "authentication": {}
+  }
+}

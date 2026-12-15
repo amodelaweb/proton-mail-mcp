@@ -1,0 +1,13 @@
+proton-mail-mcp
+Copyright (c) 2026 Santi Chaustre. MIT License (see LICENSE).
+
+A Rust port of proton-mail-bridge-client by googlarz (https://github.com/googlarz/proton-mail-bridge-client),
+MIT License.
+
+This software includes third-party material:
+
+- Ocrs models (https://github.com/robertknight/ocrs-models), trained on the HierText dataset by Google Research.
+  Licensed under CC BY-SA 4.0 (https://creativecommons.org/licenses/by-sa/4.0/). Embedded unmodified in the
+  binary for built-in OCR; see crates/extract/models/README.md.
+
+Rust crate dependencies are listed with their licenses in Cargo.lock / `cargo license`.

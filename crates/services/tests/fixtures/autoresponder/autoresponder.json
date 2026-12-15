@@ -1,0 +1,142 @@
+{
+  "version": 2,
+  "replies": {
+    "boss@example.com": "2026-12-24T12:00:00.000Z",
+    "pat@client.example": "2026-12-24T12:00:00.000Z",
+    "jan@example.pl": "2026-12-24T12:00:00.000Z"
+  },
+  "handled": [
+    "<m1@x>",
+    "<m2@x>",
+    "<m3@x>",
+    "<m4@x>"
+  ],
+  "daily": {
+    "date": "2026-12-24",
+    "count": 3,
+    "at": "2026-12-24T12:00:00.000Z",
+    "futureCounterField": "y"
+  },
+  "sentTotal": 2,
+  "rule": {
+    "enabled": true,
+    "subject": "Away: {subject}",
+    "body": "Away until {returnDate}. Urgent: {backupContact}.",
+    "subjects": {
+      "pl": "Nieobecność: {subject}"
+    },
+    "bodies": {
+      "pl": "Wracam {returnDate}.",
+      "de": "Ich bin bis {returnDate} nicht da."
+    },
+    "returnDate": "2027-01-04",
+    "backupContact": "Anna",
+    "startsAt": "2026-12-23T23:00:00.000Z",
+    "endsAt": "2027-01-04T17:00:00.000Z",
+    "endsAtClock": "2027-01-04T18:00",
+    "replyEveryDays": 3,
+    "outgoingNote": "Away until 4 January.",
+    "updatedAt": "2026-12-24T10:00:00.000Z",
+    "activatedAt": "2026-12-24T10:00:00.000Z",
+    "mode": "send",
+    "timezone": "Europe/Warsaw",
+    "outsideHours": {
+      "days": [
+        1,
+        2,
+        3,
+        4,
+        5
+      ],
+      "from": "09:00",
+      "to": "12:00",
+      "futureHoursField": true
+    },
+    "dailyLimit": 20,
+    "skipIfAnswered": true,
+    "rules": [
+      {
+        "action": "reply",
+        "name": "boss",
+        "from": [
+          "boss@example.com"
+        ],
+        "subject": "Re: {subject}",
+        "body": "Call me.",
+        "futureMatchField": 1
+      },
+      {
+        "action": "draft",
+        "name": "clients",
+        "from": [
+          "*@client.example"
+        ],
+        "known": "yes"
+      },
+      {
+        "action": "skip",
+        "from": [
+          "tag:vip"
+        ],
+        "subjectContains": [
+          "urgent"
+        ]
+      }
+    ],
+    "futureRuleField": "x"
+  },
+  "log": [
+    {
+      "at": "2026-12-24T12:00:00.000Z",
+      "messageId": "<m1@x>",
+      "id": "INBOX::1",
+      "from": "boss@example.com",
+      "subject": "Question 1",
+      "rule": "boss",
+      "outcome": "replied",
+      "futureLogField": [
+        1
+      ]
+    },
+    {
+      "at": "2026-12-24T12:00:00.000Z",
+      "messageId": "<m2@x>",
+      "id": "INBOX::2",
+      "from": "pat@client.example",
+      "subject": "Question 2",
+      "rule": "clients",
+      "outcome": "drafted"
+    },
+    {
+      "at": "2026-12-24T12:00:00.000Z",
+      "messageId": "<m3@x>",
+      "id": "INBOX::3",
+      "from": "jan@example.pl",
+      "subject": "Question 3",
+      "outcome": "replied"
+    },
+    {
+      "at": "2026-12-24T12:00:00.000Z",
+      "messageId": "<m3@x>",
+      "id": "INBOX::3",
+      "from": "jan@example.pl",
+      "subject": "Question 3",
+      "outcome": "failed",
+      "reason": "smtp down"
+    },
+    {
+      "at": "2026-12-24T12:00:00.000Z",
+      "messageId": "<m4@x>",
+      "id": "INBOX::4",
+      "from": "list@news.example",
+      "subject": "Question 4",
+      "outcome": "skipped",
+      "reason": "not-human"
+    },
+    "not a log entry this version can read"
+  ],
+  "draftedTotal": 1,
+  "futureTopLevel": {
+    "added": "by a newer version"
+  }
+}

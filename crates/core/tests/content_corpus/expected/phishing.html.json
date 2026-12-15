@@ -1,0 +1,42 @@
+{
+  "cleanBody": {
+    "text": "Your account has been locked. Confirm your identity within 24 hours.\n\nhttps://www.example-bank.com/login\n\nwww.paypal.com\n\nContact support or visit example-bank.com.\n\nClick Top",
+    "source": "html"
+  },
+  "links": [
+    {
+      "href": "http://example-bank.verify-login.ru/session",
+      "text": "https://www.example-bank.com/login",
+      "role": "login",
+      "mismatch": {
+        "shownHost": "example-bank.com",
+        "actualHost": "example-bank.verify-login.ru"
+      }
+    },
+    {
+      "href": "https://www.google.com/url?q=https%3A%2F%2Fevil.example.net%2Fpay&sa=D",
+      "text": "www.paypal.com",
+      "role": "other",
+      "target": "https://evil.example.net/pay",
+      "mismatch": {
+        "shownHost": "paypal.com",
+        "actualHost": "evil.example.net"
+      }
+    },
+    {
+      "href": "https://secure.example-bank.com/app/help/contact",
+      "text": "Contact support",
+      "role": "other"
+    },
+    {
+      "href": "https://www.example-bank.com/help",
+      "text": "example-bank.com",
+      "role": "other"
+    }
+  ],
+  "entities": [],
+  "headers": [],
+  "headerSummary": {
+    "authentication": {}
+  }
+}

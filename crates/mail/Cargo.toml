@@ -1,0 +1,52 @@
+[package]
+name = "pmb-mail"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+
+[lints]
+workspace = true
+
+[features]
+# Fake Bridge IMAP and SMTP servers for tests (this crate's and later crates').
+testing = ["dep:rcgen"]
+
+[dependencies]
+pmb-core.workspace = true
+pmb-extract.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+futures.workspace = true
+chrono.workspace = true
+regex.workspace = true
+uuid.workspace = true
+md-5.workspace = true
+hex.workspace = true
+base64.workspace = true
+async-imap.workspace = true
+utf7-imap.workspace = true
+tokio-rustls.workspace = true
+rustls.workspace = true
+mail-parser.workspace = true
+mail-builder.workspace = true
+mail-send.workspace = true
+ammonia = "4"
+encoding_rs = "0.8"
+chrono-tz = "0.10"
+indexmap.workspace = true
+html2text = "0.17"
+rcgen = { version = "0.14", optional = true }
+
+[dev-dependencies]
+pmb-mail = { path = ".", features = ["testing"] }
+tempfile.workspace = true
+# Decodes the OCR fixture into a scan-like PDF page (already built for pmb-extract).
+image = { version = "0.25", default-features = false, features = ["png"] }
+
+# Its own extraction worker (the binary re-runs itself for PDF/Office jobs), as the app's main is.
+[[test]]
+name = "imap_attachment_extract"
+harness = false

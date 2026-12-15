@@ -1,0 +1,60 @@
+{
+  "version": 1,
+  "grants": [
+    {
+      "id": "g-3fe7f0ed",
+      "note": "Quarterly report to Bob",
+      "account": "owner@example.com",
+      "tools": [
+        "send_email",
+        "forward_email"
+      ],
+      "recipients": [
+        "bob@example.com",
+        "@acme.org"
+      ],
+      "maxUses": 5,
+      "expiresAt": "2026-12-08T10:00:00.000Z",
+      "usedCount": 0,
+      "createdAt": "2026-12-01T10:00:00.000Z",
+      "revoked": false,
+      "futureField": {
+        "kept": "by neither app: readStoredGrant rebuilds each grant"
+      }
+    },
+    {
+      "id": "g-8511ea98",
+      "note": "",
+      "account": "owner@example.com",
+      "tools": [
+        "send_draft"
+      ],
+      "recipients": [
+        "carol@example.com"
+      ],
+      "maxUses": 1,
+      "expiresAt": "2026-12-02T10:00:00.000Z",
+      "usedCount": 0,
+      "createdAt": "2026-12-01T10:00:00.000Z",
+      "revoked": true
+    },
+    {
+      "id": "g-cf546974",
+      "note": "Replies",
+      "account": "owner@example.com",
+      "tools": [
+        "send_email",
+        "reply_to_email",
+        "reply_all_email"
+      ],
+      "recipients": [
+        "bob@example.com"
+      ],
+      "maxUses": 3,
+      "expiresAt": "2026-12-03T10:00:00.000Z",
+      "usedCount": 0,
+      "createdAt": "2026-12-01T10:00:00.000Z",
+      "revoked": false
+    }
+  ]
+}

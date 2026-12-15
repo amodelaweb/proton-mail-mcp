@@ -1,0 +1,44 @@
+{
+  "cleanBody": {
+    "text": "Hallo Jonas,\n\nIhre Rechnung Nr. 2026-1187 über 89,90 EUR ist fällig am 20.12.2026.\nSendungsnummer: JJD000390007788554433 (DHL)\n\nMit freundlichen Grüßen\nIhr Team",
+    "source": "text"
+  },
+  "links": [],
+  "entities": [
+    {
+      "kind": "invoiceNumber",
+      "value": "2026-1187",
+      "text": "2026-1187",
+      "start": 32,
+      "end": 41
+    },
+    {
+      "kind": "amount",
+      "value": "89.90",
+      "text": "89,90 EUR",
+      "start": 48,
+      "end": 57,
+      "currency": "EUR"
+    },
+    {
+      "kind": "date",
+      "value": "2026-12-20",
+      "text": "20.12.2026",
+      "start": 73,
+      "end": 83,
+      "deadline": true
+    },
+    {
+      "kind": "trackingNumber",
+      "value": "JJD000390007788554433",
+      "text": "JJD000390007788554433",
+      "start": 101,
+      "end": 122,
+      "carrier": "dhl"
+    }
+  ],
+  "headers": [],
+  "headerSummary": {
+    "authentication": {}
+  }
+}

@@ -1,0 +1,82 @@
+{
+  "cleanBody": {
+    "text": "",
+    "source": "none"
+  },
+  "links": [],
+  "entities": [],
+  "headers": [
+    {
+      "name": "Return-Path",
+      "value": "<bounce@mail.example.com>"
+    },
+    {
+      "name": "Authentication-Results",
+      "value": "mx.proton.me; dkim=fail header.d=other.com; dkim=pass header.d=example.com; spf=pass smtp.mailfrom=mail.example.com; dmarc=pass (p=reject) header.from=example.com"
+    },
+    {
+      "name": "Authentication-Results",
+      "value": "relay.example.net; spf=fail"
+    },
+    {
+      "name": "Received-SPF",
+      "value": "pass (mx.proton.me: domain of mail.example.com designates 1.2.3.4)"
+    },
+    {
+      "name": "From",
+      "value": "José García <news@example.com>"
+    },
+    {
+      "name": "Subject",
+      "value": "Résumé of the week"
+    },
+    {
+      "name": "List-Id",
+      "value": "Example News <news.example.com>"
+    },
+    {
+      "name": "List-Unsubscribe",
+      "value": "<mailto:unsub@example.com?subject=unsubscribe>, <https://example.com/unsub/abc>"
+    },
+    {
+      "name": "List-Unsubscribe-Post",
+      "value": "List-Unsubscribe=One-Click"
+    },
+    {
+      "name": "X-Mailer",
+      "value": "Acme Mailer 4.2"
+    },
+    {
+      "name": "Auto-Submitted",
+      "value": "auto-generated; type=notice"
+    },
+    {
+      "name": "Precedence",
+      "value": "Bulk"
+    },
+    {
+      "name": "X-Custom",
+      "value": "one"
+    },
+    {
+      "name": "x-custom",
+      "value": "two"
+    }
+  ],
+  "headerSummary": {
+    "authentication": {
+      "spf": "pass",
+      "dkim": "pass",
+      "dmarc": "pass"
+    },
+    "listId": "news.example.com",
+    "listUnsubscribe": [
+      "mailto:unsub@example.com?subject=unsubscribe",
+      "https://example.com/unsub/abc"
+    ],
+    "oneClickUnsubscribe": true,
+    "mailer": "Acme Mailer 4.2",
+    "autoSubmitted": "auto-generated",
+    "precedence": "bulk"
+  }
+}

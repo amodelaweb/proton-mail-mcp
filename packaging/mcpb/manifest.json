@@ -1,0 +1,215 @@
+{
+  "manifest_version": "0.3",
+  "name": "proton-mail-mcp",
+  "display_name": "Proton Mail MCP",
+  "version": "0.0.0",
+  "description": "Proton Mail for Claude Desktop via Proton Bridge. Can be set to read-only or drafts-only, to ask your approval for sends and deletes, and keeps a tamper-evident audit log. Default is full mode (sending allowed). The server and index run locally; text Claude reads goes to the model provider.",
+  "long_description": "Give Claude full access to your Proton Mail inbox: read, search, send, draft, triage threads, manage folders and labels, save attachments, and more — 129 tools in total.\n\nThe server and its index are local: Proton Bridge decrypts your mail and exposes it over local IMAP/SMTP, this server reads that connection and builds a local SQLite search index, and Claude Desktop talks to it as a local stdio process. The bundle holds one self-contained binary; nothing else needs to be installed. The text of mail that Claude reads goes to the model provider (unless the model is local); mail leaves your machine otherwise only through your own Proton account when you send.\n\nThe default mode is full (sending allowed, no approval). The safety settings below can restrict it: read-only, drafts, assisted, or approval of sends and deletes.\n\nRequires Proton Bridge to be installed, signed in, and running first — see proton.me/mail/bridge.",
+  "license": "MIT",
+  "server": {
+    "type": "binary",
+    "entry_point": "server/proton-mail-mcp",
+    "mcp_config": {
+      "command": "${__dirname}/server/proton-mail-mcp",
+      "args": [
+        "mcp"
+      ],
+      "env": {
+        "PROTONMAIL_USERNAME": "${user_config.protonmail_username}",
+        "PROTONMAIL_PASSWORD": "${user_config.protonmail_password}",
+        "PROTONMAIL_IMAP_HOST": "${user_config.imap_host}",
+        "PROTONMAIL_IMAP_PORT": "${user_config.imap_port}",
+        "PROTONMAIL_SMTP_HOST": "${user_config.smtp_host}",
+        "PROTONMAIL_SMTP_PORT": "${user_config.smtp_port}",
+        "PROTONMAIL_MODE": "${user_config.mode}",
+        "PROTONMAIL_READ_ONLY": "${user_config.read_only}",
+        "PROTONMAIL_ALLOW_SEND": "${user_config.allow_send}",
+        "PROTONMAIL_SIGNATURE": "${user_config.signature}",
+        "PROTONMAIL_ACCOUNTS_JSON": "${user_config.accounts_json}",
+        "PROTONMAIL_DATA_DIR": "${user_config.data_dir}",
+        "PROTONMAIL_ALLOW_FILE_DOWNLOAD_DIR": "${user_config.download_dir}",
+        "PROTONMAIL_TOOL_TIER": "${user_config.tool_tier}",
+        "PROTONMAIL_TOOLSET": "${user_config.toolset}",
+        "PROTONMAIL_APPROVAL": "${user_config.approval}",
+        "PROTONMAIL_APPROVAL_TIMEOUT_SECONDS": "${user_config.approval_timeout_seconds}",
+        "PROTONMAIL_DELEGATION": "${user_config.delegation}",
+        "PROTONMAIL_OCR_COMMAND": "${user_config.ocr_command}",
+        "PROTONMAIL_PDF_BROWSER": "${user_config.pdf_browser}",
+        "PROTONMAIL_INDEX_ATTACHMENTS": "${user_config.index_attachments}",
+        "PROTONMAIL_EMBEDDINGS_URL": "${user_config.embeddings_url}",
+        "PROTONMAIL_EMBEDDINGS_MODEL": "${user_config.embeddings_model}",
+        "PROTONMAIL_EMBEDDINGS_ALLOW_REMOTE": "${user_config.embeddings_allow_remote}"
+      }
+    }
+  },
+  "user_config": {
+    "protonmail_username": {
+      "type": "string",
+      "title": "Proton Mail address",
+      "description": "Your full Proton Mail email address",
+      "required": true
+    },
+    "protonmail_password": {
+      "type": "string",
+      "title": "Bridge password",
+      "description": "Proton Bridge's own password (Bridge app -> account -> Mailbox details) — not your Proton account password",
+      "sensitive": true,
+      "required": true
+    },
+    "imap_host": {
+      "type": "string",
+      "title": "Bridge IMAP host",
+      "description": "Where Proton Bridge listens for IMAP. Leave the default unless Bridge runs on another host.",
+      "default": "127.0.0.1",
+      "required": false
+    },
+    "imap_port": {
+      "type": "number",
+      "title": "Bridge IMAP port",
+      "description": "Bridge Settings -> IMAP port. Bridge's default is 1143, but Bridge picks another port when 1143 is taken.",
+      "default": 1143,
+      "min": 1,
+      "max": 65535,
+      "required": false
+    },
+    "smtp_host": {
+      "type": "string",
+      "title": "Bridge SMTP host",
+      "description": "Where Proton Bridge listens for SMTP. Leave the default unless Bridge runs on another host.",
+      "default": "127.0.0.1",
+      "required": false
+    },
+    "smtp_port": {
+      "type": "number",
+      "title": "Bridge SMTP port",
+      "description": "Bridge Settings -> SMTP port. Bridge's default is 1025, but Bridge picks another port when 1025 is taken.",
+      "default": 1025,
+      "min": 1,
+      "max": 65535,
+      "required": false
+    },
+    "mode": {
+      "type": "string",
+      "title": "Safety mode",
+      "description": "Optional. One of: read-only (browse and search only), drafts (also write drafts and flag mail, never send or move), assisted (everything except permanent delete; every send asks for confirmation), full. Leave empty to use the two settings below. A mode is a floor: the settings below can make it stricter, never looser.",
+      "required": false
+    },
+    "read_only": {
+      "type": "boolean",
+      "title": "Read-only mode",
+      "description": "Block every tool that changes the mailbox (flags, moves, deletes, drafts on the server). Also turn off \"Allow sending\" below: an explicit \"Allow sending\" overrides read-only.",
+      "default": false,
+      "required": false
+    },
+    "allow_send": {
+      "type": "boolean",
+      "title": "Allow sending",
+      "description": "Let Claude send, reply and forward mail. Turn off to make sending impossible (drafts can still be created).",
+      "default": true,
+      "required": false
+    },
+    "signature": {
+      "type": "string",
+      "title": "Signature",
+      "description": "Plain text appended to messages sent with send_email, reply_to_email, reply_all_email and forward_email. Leave empty for none.",
+      "required": false
+    },
+    "accounts_json": {
+      "type": "string",
+      "title": "Additional accounts (JSON)",
+      "description": "Optional JSON array of extra Proton addresses, e.g. [{\"address\":\"me@pm.me\",\"password\":\"<bridge password>\"}]. Contains passwords, so it is stored as a secret.",
+      "sensitive": true,
+      "required": false
+    },
+    "data_dir": {
+      "type": "directory",
+      "title": "Data directory",
+      "description": "Where the local search index, drafts and audit log are kept. Must be an absolute path.",
+      "default": "${HOME}/.proton-mail-bridge-client",
+      "required": false
+    },
+    "download_dir": {
+      "type": "directory",
+      "title": "Attachment download directory",
+      "description": "Folder that save_attachment and export_email may write into. Leave empty to disable saving to disk.",
+      "required": false
+    },
+    "tool_tier": {
+      "type": "string",
+      "title": "Tool tier",
+      "description": "\"full\" exposes every tool; \"core\" exposes a smaller set to save context.",
+      "default": "full",
+      "required": false
+    },
+    "toolset": {
+      "type": "string",
+      "title": "Tool profile",
+      "description": "Optional. One of: full (every tool), core (a smaller everyday set), reader (only tools that change nothing in the mailbox). Leave empty to use the tool tier above. A profile only hides tools; it never allows more than the safety settings do.",
+      "required": false
+    },
+    "approval": {
+      "type": "string",
+      "title": "Approval of risky actions",
+      "description": "One of: off, elicit (the app asks you before a send or delete goes out, if it can ask), require (the same, and refuse when the app cannot ask).",
+      "default": "off",
+      "required": false
+    },
+    "approval_timeout_seconds": {
+      "type": "number",
+      "title": "Approval time limit (seconds)",
+      "description": "How long to wait for your answer when approval is on; no answer counts as no.",
+      "default": 120,
+      "min": 1,
+      "max": 3600,
+      "required": false
+    },
+    "delegation": {
+      "type": "string",
+      "title": "Delegation grants",
+      "description": "One of: off, on. With on, a send that a grant covers goes out without asking again. Grants are made by you at a terminal with the grant-create command.",
+      "default": "off",
+      "required": false
+    },
+    "ocr_command": {
+      "type": "string",
+      "title": "OCR command",
+      "description": "Optional program (run as '<command> <image file> stdout', like tesseract) that reads text from images and scanned PDF pages. Leave empty for none.",
+      "required": false
+    },
+    "pdf_browser": {
+      "type": "string",
+      "title": "PDF browser",
+      "description": "Optional: full path of the Chrome, Chromium, Edge or Brave program file used to export mail as PDF, if it is not installed in the usual place. Leave empty to find it automatically.",
+      "required": false
+    },
+    "index_attachments": {
+      "type": "boolean",
+      "title": "Index attachment text",
+      "description": "Also put the text of PDF and Office attachments into the local search index.",
+      "default": false,
+      "required": false
+    },
+    "embeddings_url": {
+      "type": "string",
+      "title": "Semantic search endpoint",
+      "description": "Optional URL of an embeddings server (for example a local Ollama) that turns on search by meaning. Leave empty to keep it off.",
+      "required": false
+    },
+    "embeddings_model": {
+      "type": "string",
+      "title": "Embeddings model",
+      "description": "Model name to ask the embeddings server for. Leave empty for the default (nomic-embed-text).",
+      "required": false
+    },
+    "embeddings_allow_remote": {
+      "type": "boolean",
+      "title": "Allow a remote embeddings server",
+      "description": "Mail text is sent to the embeddings server. Leave off unless it runs on another machine you trust.",
+      "default": false,
+      "required": false
+    }
+  },
+  "compatibility": {
+    "claude_desktop": ">=0.10.0"
+  }
+}

@@ -1,0 +1,115 @@
+[
+  {
+    "name": "create_contact_list",
+    "description": "Create a named contact list (a group) in this account's local store, for send_to_contact_list. Members are saved contacts (their contactId from find_contact, which follows the person) or plain addresses (\"ana@example.com\" or \"Ana <ana@example.com>\"). Up to 100 members. Changes nothing in the mailbox.",
+    "annotations": { "readOnlyHint": false, "destructiveHint": false },
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "account": { "type": "string", "description": "Address or slug of the account (see list_accounts). Defaults to the primary account." },
+        "name": { "type": "string", "description": "Name of the list (1-100 characters, unique in the account, case ignored)." },
+        "description": { "type": "string", "description": "What the list is for (up to 500 characters)." },
+        "members": { "type": "array", "items": { "type": "string" }, "description": "contactIds or addresses." },
+        "confirmed": { "type": "boolean", "description": "Set to true to confirm after the user agreed, when a message read in this session asked for it." }
+      },
+      "required": ["name"],
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "update_contact_list",
+    "description": "Rename a contact list, change its description, or add and remove members (contactIds from find_contact, or addresses). Changes nothing in the mailbox.",
+    "annotations": { "readOnlyHint": false, "destructiveHint": false },
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "account": { "type": "string", "description": "Address or slug of the account (see list_accounts). Defaults to the primary account." },
+        "list": { "type": "string", "description": "Id or name of the list." },
+        "name": { "type": "string", "description": "New name." },
+        "description": { "type": ["string", "null"], "description": "New description; null or \"\" clears it." },
+        "addMembers": { "type": "array", "items": { "type": "string" }, "description": "contactIds or addresses to add." },
+        "removeMembers": { "type": "array", "items": { "type": "string" }, "description": "contactIds or addresses to remove." },
+        "confirmed": { "type": "boolean", "description": "Set to true to confirm after the user agreed, when a message read in this session asked for it." }
+      },
+      "required": ["list"],
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "delete_contact_list",
+    "description": "Delete a contact list. The contacts in it stay saved. Changes nothing in the mailbox.",
+    "annotations": { "readOnlyHint": false, "destructiveHint": true },
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "account": { "type": "string", "description": "Address or slug of the account (see list_accounts). Defaults to the primary account." },
+        "list": { "type": "string", "description": "Id or name of the list." },
+        "confirmed": { "type": "boolean", "description": "Set to true to confirm after the user agreed, when a message read in this session asked for it." }
+      },
+      "required": ["list"],
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "list_contact_lists",
+    "description": "The contact lists of an account: id, name, description and how many members each has.",
+    "annotations": { "readOnlyHint": true },
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "account": { "type": "string", "description": "Address or slug of the account (see list_accounts). Defaults to the primary account." }
+      },
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "get_contact_list",
+    "description": "One contact list with its members as they resolve now: the address and name each saved contact has today. Members that are contacts no longer saved are marked missing and listed in missingContacts.",
+    "annotations": { "readOnlyHint": true },
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "account": { "type": "string", "description": "Address or slug of the account (see list_accounts). Defaults to the primary account." },
+        "list": { "type": "string", "description": "Id or name of the list." }
+      },
+      "required": ["list"],
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "send_to_contact_list",
+    "description": "Send one email to every member of a contact list, through the same checks as send_email (confirmation, send policy, RESTRICT_OUTBOUND_TO_SELF, approval showing every recipient, undo-send window, audit). mode \"bcc\" (default): one message, you in To and the members in Bcc. mode \"individual\": one message per member, where {{name}} (the contact's display name, or the name given with the address; empty when none is known) and {{email}} in subject and body are filled in. Members that are contacts no longer saved are left out and reported. dryRun returns the recipients and the first message without sending.",
+    "annotations": { "destructiveHint": true },
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "account": { "type": "string", "description": "Address or slug of the account whose list it is; the mail is sent from that account. Defaults to the primary account." },
+        "list": { "type": "string", "description": "Id or name of the list." },
+        "subject": { "type": "string", "description": "Email subject." },
+        "body": { "type": "string", "description": "Email body." },
+        "isHtml": { "type": "boolean", "description": "Whether body is HTML.", "default": false },
+        "mode": { "type": "string", "enum": ["bcc", "individual"], "description": "bcc: one message with the members in Bcc. individual: one message per member.", "default": "bcc" },
+        "attachments": {
+          "type": "array",
+          "description": "Attachments with base64 encoded content.",
+          "items": {
+            "type": "object",
+            "properties": {
+              "filename": { "type": "string" },
+              "content": { "type": "string", "description": "Base64 content." },
+              "contentType": { "type": "string" },
+              "cid": { "type": "string" },
+              "contentDisposition": { "type": "string" }
+            },
+            "required": ["filename", "content"]
+          }
+        },
+        "confirmed": { "type": "boolean", "description": "Set to true to confirm this irreversible send when PROTONMAIL_CONFIRM_DESTRUCTIVE is enabled." },
+        "dryRun": { "type": "boolean", "description": "Return the resolved recipients and the first message without sending.", "default": false },
+        "undoWindowSeconds": { "type": "number", "description": "Override PROTONMAIL_SEND_DELAY_SECONDS for this send: each message is queued for this many seconds (cancelable via cancel_send). 0 sends immediately." }
+      },
+      "required": ["list", "subject", "body"],
+      "additionalProperties": false
+    }
+  }
+]

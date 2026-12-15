@@ -1,0 +1,86 @@
+{
+  "version": 1,
+  "updatedAt": "2026-12-12T22:23:19.567Z",
+  "drafts": {
+    "bc5e7b37-1fe8-4966-bd86-f867e808c16d": {
+      "id": "bc5e7b37-1fe8-4966-bd86-f867e808c16d",
+      "status": "draft",
+      "mode": "reply",
+      "createdAt": "2026-12-12T22:23:19.523Z",
+      "updatedAt": "2026-12-12T22:23:19.540Z",
+      "to": [
+        "a@example.com"
+      ],
+      "cc": [
+        "c@example.com"
+      ],
+      "bcc": [
+        "b@example.com"
+      ],
+      "subject": "Re: Zażółć 😀",
+      "body": "<p>Hi</p>",
+      "isHtml": true,
+      "priority": "high",
+      "replyTo": "r@example.com",
+      "from": "owner@example.com",
+      "inReplyTo": "<src@example.com>",
+      "references": [
+        "<root@example.com>",
+        "<src@example.com>"
+      ],
+      "draftMessageId": "<draft-66cd1cef-abf6-419c-818f-06a78bcab935@example.com>",
+      "attachments": [
+        {
+          "filename": "a.txt",
+          "content": "aGk=",
+          "contentType": "text/plain"
+        }
+      ],
+      "sourceEmailId": "INBOX::7",
+      "sourceMessageId": "<src@example.com>",
+      "notes": "note",
+      "remoteSyncState": "synced",
+      "remoteDraft": {
+        "folder": "Drafts",
+        "uid": 3,
+        "emailId": "Drafts::3",
+        "messageId": "<d@example.com>",
+        "syncedAt": "2026-12-01T10:00:00.000Z"
+      },
+      "futureField": {
+        "kept": true
+      }
+    },
+    "4a53c96f-3ac5-4059-b44e-87f5c523ccac": {
+      "id": "4a53c96f-3ac5-4059-b44e-87f5c523ccac",
+      "status": "sent",
+      "mode": "compose",
+      "createdAt": "2026-12-12T22:23:19.550Z",
+      "updatedAt": "2026-12-12T22:23:19.567Z",
+      "to": [
+        "x@example.com"
+      ],
+      "cc": [],
+      "bcc": [],
+      "subject": "plain",
+      "body": "text",
+      "isHtml": false,
+      "draftMessageId": "<draft-a0cac624-9213-4e51-acd0-0f5b4da41822@example.com>",
+      "attachments": [],
+      "remoteSyncState": "local_only",
+      "sentAt": "2026-12-12T22:23:19.567Z",
+      "lastSendResult": {
+        "messageId": "<m@example.com>",
+        "accepted": [
+          "x@example.com"
+        ],
+        "rejected": [],
+        "response": "250 OK"
+      }
+    }
+  },
+  "futureTopLevel": [
+    1,
+    2
+  ]
+}

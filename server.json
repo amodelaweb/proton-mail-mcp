@@ -1,0 +1,12 @@
+{
+  "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
+  "name": "io.github.amodelaweb/proton-mail-mcp",
+  "title": "Proton Mail MCP",
+  "description": "Read, search, organise and send Proton Mail through Proton Mail Bridge, with safe modes",
+  "repository": {
+    "url": "https://github.com/amodelaweb/proton-mail-mcp",
+    "source": "github"
+  },
+  "version": "0.0.0",
+  "packages": []
+}

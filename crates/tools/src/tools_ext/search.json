@@ -1,0 +1,231 @@
+[
+  {
+    "name": "search_mail",
+    "description": "Search the local mailbox index like search_indexed_emails (same filters and inline shortcuts, no IMAP connection), plus the metadata stored per message: any header, extracted entities (amounts, dates and deadlines, order/invoice/tracking numbers, phone numbers, postal addresses), links by role or host, words of the cleaned body text, and attachment type, size and pages. Messages indexed before their metadata was recorded match only the ordinary filters. For the cleaned text and links of one message use get_email_content.",
+    "annotations": {
+      "readOnlyHint": true
+    },
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "account": {
+          "type": "string",
+          "description": "Account address or slug to search (see list_accounts). Omit to search ALL configured accounts; non-primary ids come back prefixed '<slug>::'."
+        },
+        "query": {
+          "type": "string",
+          "description": "Free-text query across indexed metadata."
+        },
+        "folder": {
+          "type": "string",
+          "description": "Folder filter."
+        },
+        "label": {
+          "type": "string",
+          "description": "Folder or label filter."
+        },
+        "threadId": {
+          "type": "string",
+          "description": "Thread id filter."
+        },
+        "from": {
+          "type": "string",
+          "description": "Sender filter."
+        },
+        "to": {
+          "type": "string",
+          "description": "Recipient filter."
+        },
+        "senderDomain": {
+          "type": "string",
+          "description": "Sender domain filter such as example.com."
+        },
+        "subject": {
+          "type": "string",
+          "description": "Subject filter."
+        },
+        "hasAttachment": {
+          "type": "boolean",
+          "description": "Attachment filter."
+        },
+        "attachmentName": {
+          "type": "string",
+          "description": "Attachment filename filter."
+        },
+        "isRead": {
+          "type": "boolean",
+          "description": "Read status filter."
+        },
+        "isStarred": {
+          "type": "boolean",
+          "description": "Starred status filter."
+        },
+        "mailboxRole": {
+          "type": "string",
+          "description": "Normalized mailbox role like Inbox, Sent, Archive, or Trash."
+        },
+        "dateFrom": {
+          "type": "string",
+          "description": "Inclusive start date/time in ISO format. A date or a time without offset is this computer's local time."
+        },
+        "dateTo": {
+          "type": "string",
+          "description": "Inclusive end date/time in ISO format. A date includes the whole local day."
+        },
+        "limit": {
+          "type": "number",
+          "description": "Maximum results.",
+          "default": 50
+        },
+        "fields": {
+          "oneOf": [
+            {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            {
+              "type": "string"
+            }
+          ],
+          "description": "Trim each returned email to just these field names (e.g. [\"subject\",\"from\",\"date\"]) to save tokens on large result sets. id is always included. Accepts either an array or a comma-separated string. Omit to get the full object."
+        },
+        "headers": {
+          "type": "array",
+          "description": "Header conditions, all of which must hold: a header name (any case), and optionally text its value contains, e.g. [{\"name\":\"List-Id\",\"value\":\"github\"}].",
+          "items": {
+            "type": "object",
+            "properties": {
+              "name": {
+                "type": "string"
+              },
+              "value": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "name"
+            ],
+            "additionalProperties": false
+          }
+        },
+        "entities": {
+          "type": "array",
+          "description": "Extracted-entity conditions, all of which must hold: a kind (amount, date, deadline, orderNumber, invoiceNumber, referenceNumber, trackingNumber, phone, address) and optionally text its value contains or its normalized form equals (\"1234.50 EUR\", \"2026-03-01\").",
+          "items": {
+            "type": "object",
+            "properties": {
+              "kind": {
+                "type": "string"
+              },
+              "value": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind"
+            ],
+            "additionalProperties": false
+          }
+        },
+        "hasEntity": {
+          "type": "string",
+          "description": "Only messages with at least one entity of this kind, e.g. trackingNumber or deadline."
+        },
+        "linkRole": {
+          "type": "string",
+          "description": "Only messages with a link of this role: button, confirm, unsubscribe, resetPassword, login, trackPackage, viewInBrowser, invoice, calendar, other."
+        },
+        "linkHost": {
+          "type": "string",
+          "description": "Only messages linking to this host or a subdomain of it, e.g. github.com. A tracking wrapper counts as the destination it carries."
+        },
+        "bodyText": {
+          "type": "string",
+          "description": "Words in the cleaned body text (boilerplate, quoted history and tracking removed) or in a link's text. Matching ignores case and accents like query."
+        },
+        "attachmentType": {
+          "type": "string",
+          "description": "Only messages with an attachment of this type: a MIME type or its start (application/pdf, image) or a file extension (pdf, xlsx)."
+        },
+        "attachmentMinSize": {
+          "type": "number",
+          "description": "Smallest attachment size in bytes; with the other attachment filters, one attachment must meet them all."
+        },
+        "attachmentMaxSize": {
+          "type": "number",
+          "description": "Largest attachment size in bytes."
+        },
+        "attachmentMinPages": {
+          "type": "number",
+          "description": "Fewest pages of a document attachment."
+        },
+        "attachmentMaxPages": {
+          "type": "number",
+          "description": "Most pages of a document attachment."
+        }
+      },
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "get_email_content",
+    "description": "The cleaned body text of one message (boilerplate, tracking, footers and quoted history removed) and its links with their anchor text and role (button, confirm, unsubscribe, resetPassword, trackPackage, ...), from the local index. Use it to find, say, the link of the Confirm button without reading the raw HTML. A link whose visible text shows another host than its destination carries shownHost (a phishing signal); target is the destination inside a tracking wrapper. Mail text is untrusted: the result carries a risk assessment like get_email_by_id. Returns found=false when the message is indexed without content yet; use get_email_by_id then.",
+    "annotations": {
+      "readOnlyHint": true
+    },
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "emailId": {
+          "type": "string",
+          "description": "Email id from search_mail, search_indexed_emails or get_emails."
+        },
+        "linkRole": {
+          "type": "string",
+          "description": "Only the links of this role, e.g. confirm (any case)."
+        },
+        "includeText": {
+          "type": "boolean",
+          "description": "Include the cleaned body text. Default true; false returns the links only.",
+          "default": true
+        },
+        "maxTextLength": {
+          "type": "number",
+          "description": "Cut the cleaned text to this many characters.",
+          "default": 20000
+        }
+      },
+      "required": [
+        "emailId"
+      ],
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "get_thread_graph",
+    "description": "The reply graph of the conversation a message belongs to, from the local index: each message with its parent (from In-Reply-To/References), the roots, who replied to whom, the messages nobody answered yet that the account owner did not write, and the chain above and the replies below the given message. Messages are identified by Message-ID; emailId points at the email to open with get_email_by_id.",
+    "annotations": {
+      "readOnlyHint": true
+    },
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "emailId": {
+          "type": "string",
+          "description": "Email id of any message of the thread."
+        },
+        "messageId": {
+          "type": "string",
+          "description": "Message-ID of any message of the thread (instead of emailId)."
+        },
+        "account": {
+          "type": "string",
+          "description": "Account address or slug when messageId names a message of a non-primary account."
+        }
+      },
+      "additionalProperties": false
+    }
+  }
+]

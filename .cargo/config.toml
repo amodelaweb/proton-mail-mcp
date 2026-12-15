@@ -1,0 +1,12 @@
+# Apple targets link with Apple's toolchain: a cc from elsewhere on PATH (e.g. Nix's GCC) lacks the SDK's libiconv,
+# which Rust's std links on macOS.
+[target.aarch64-apple-darwin]
+linker = "/usr/bin/cc"
+
+[target.x86_64-apple-darwin]
+linker = "/usr/bin/cc"
+
+# Tests run tool handlers on the stack size the app gives its runtime workers (crates/app: thread_stack_size 8 MiB),
+# not libtest's 2 MiB default. Debug builds have much larger frames than the release binary, so this is the stricter check.
+[env]
+RUST_MIN_STACK = "8388608"

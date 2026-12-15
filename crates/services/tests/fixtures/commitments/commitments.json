@@ -1,0 +1,29 @@
+{
+  "x-store": "unknown top-level key",
+  "items": [
+    {
+      "id": "c-73a29e8c",
+      "direction": "mine",
+      "text": "send the revised offer",
+      "due": "2026-11-05",
+      "with": "pat@client.example",
+      "emailId": "INBOX::7",
+      "messageId": "<a@x>",
+      "createdAt": "2026-12-12T22:27:32.489Z",
+      "status": "done",
+      "closedAt": "2026-12-12T22:27:32.513Z"
+    },
+    {
+      "id": "c-7c9998a0",
+      "direction": "theirs",
+      "text": "Pat sends the contract",
+      "x-priority": 2,
+      "createdAt": "2026-12-12T22:27:32.504Z",
+      "status": "open"
+    },
+    {
+      "id": "c-handmade",
+      "text": 5
+    }
+  ]
+}

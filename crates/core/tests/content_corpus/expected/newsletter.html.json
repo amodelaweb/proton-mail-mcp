@@ -1,0 +1,34 @@
+{
+  "cleanBody": {
+    "text": "# The Weekly Kitchen\n\nHello Sam,\n\nThis week we tested three soups and one bread.\n\n## Featured recipe\n\nRoasted tomato soup takes 40 minutes.\n\nRead the recipes",
+    "source": "html"
+  },
+  "links": [
+    {
+      "href": "https://news.example.com/view/123",
+      "text": "View this email in your browser",
+      "role": "viewInBrowser"
+    },
+    {
+      "href": "https://click.example.com/ls/click?upn=abc",
+      "text": "Read the recipes",
+      "role": "button",
+      "button": true
+    },
+    {
+      "href": "https://news.example.com/unsubscribe?u=1",
+      "text": "Unsubscribe",
+      "role": "unsubscribe"
+    },
+    {
+      "href": "https://news.example.com/prefs",
+      "text": "Manage preferences",
+      "role": "unsubscribe"
+    }
+  ],
+  "entities": [],
+  "headers": [],
+  "headerSummary": {
+    "authentication": {}
+  }
+}

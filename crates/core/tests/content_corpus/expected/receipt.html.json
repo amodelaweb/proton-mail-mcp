@@ -1,0 +1,88 @@
+{
+  "cleanBody": {
+    "text": "# Thanks for your order!\n\nOrder #112-3456789-1234567 was placed on December 10, 2026.\n\nWireless mouse $24.99\nUSB-C cable (2) $15.00\nTotal $1,039.99\n\nInvoice number: INV-2026-0042\n\nShipping to: 1600 Amphitheatre Parkway, Mountain View, CA 94043\n\nQuestions? Call us at 1-800-555-0199 or (415) 555-0132.\n\nView invoice\n\nSign in to your account",
+    "source": "html"
+  },
+  "links": [
+    {
+      "href": "https://shop.example.com/orders/112-3456789-1234567/invoice",
+      "text": "View invoice",
+      "role": "invoice",
+      "button": true
+    },
+    {
+      "href": "https://shop.example.com/login",
+      "text": "Sign in to your account",
+      "role": "login"
+    }
+  ],
+  "entities": [
+    {
+      "kind": "orderNumber",
+      "value": "112-3456789-1234567",
+      "text": "112-3456789-1234567",
+      "start": 33,
+      "end": 52
+    },
+    {
+      "kind": "date",
+      "value": "2026-12-10",
+      "text": "December 10, 2026",
+      "start": 67,
+      "end": 84
+    },
+    {
+      "kind": "amount",
+      "value": "24.99",
+      "text": "$24.99",
+      "start": 102,
+      "end": 108
+    },
+    {
+      "kind": "amount",
+      "value": "15.00",
+      "text": "$15.00",
+      "start": 125,
+      "end": 131
+    },
+    {
+      "kind": "amount",
+      "value": "1039.99",
+      "text": "$1,039.99",
+      "start": 138,
+      "end": 147
+    },
+    {
+      "kind": "invoiceNumber",
+      "value": "INV-2026-0042",
+      "text": "INV-2026-0042",
+      "start": 165,
+      "end": 178
+    },
+    {
+      "kind": "address",
+      "value": "1600 Amphitheatre Parkway, Mountain View, CA 94043",
+      "text": "1600 Amphitheatre Parkway, Mountain View, CA 94043",
+      "start": 193,
+      "end": 243
+    },
+    {
+      "kind": "phone",
+      "value": "18005550199",
+      "text": "1-800-555-0199",
+      "start": 267,
+      "end": 281
+    },
+    {
+      "kind": "phone",
+      "value": "4155550132",
+      "text": "(415) 555-0132",
+      "start": 285,
+      "end": 299
+    }
+  ],
+  "headers": [],
+  "headerSummary": {
+    "authentication": {}
+  }
+}

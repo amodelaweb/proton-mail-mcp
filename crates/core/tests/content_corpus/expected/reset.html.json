@@ -1,0 +1,33 @@
+{
+  "cleanBody": {
+    "text": "Hi,\n\nWe received a request to reset the password for your account.\n\nReset password\n\nThis link expires on 2026-12-14. If you did not ask for this, ignore this email.\n\nVerify your email",
+    "source": "html"
+  },
+  "links": [
+    {
+      "href": "https://accounts.example.com/reset-password?token=abc123",
+      "text": "Reset password",
+      "role": "resetPassword",
+      "button": true
+    },
+    {
+      "href": "https://accounts.example.com/verify?e=1",
+      "text": "Verify your email",
+      "role": "confirm"
+    }
+  ],
+  "entities": [
+    {
+      "kind": "date",
+      "value": "2026-12-14",
+      "text": "2026-12-14",
+      "start": 105,
+      "end": 115,
+      "deadline": true
+    }
+  ],
+  "headers": [],
+  "headerSummary": {
+    "authentication": {}
+  }
+}

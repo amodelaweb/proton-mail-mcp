@@ -1,0 +1,28 @@
+{
+  "cleanBody": {
+    "text": "MONTHLY UPDATE\n\nWe shipped dark mode and faster search this month.\nTry it now: https://app.example.org/login",
+    "source": "text"
+  },
+  "links": [
+    {
+      "href": "https://news.example.org/web/55",
+      "text": "",
+      "role": "viewInBrowser"
+    },
+    {
+      "href": "https://app.example.org/login",
+      "text": "",
+      "role": "login"
+    },
+    {
+      "href": "https://news.example.org/unsub?id=55",
+      "text": "",
+      "role": "unsubscribe"
+    }
+  ],
+  "entities": [],
+  "headers": [],
+  "headerSummary": {
+    "authentication": {}
+  }
+}

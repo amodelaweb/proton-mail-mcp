@@ -1,0 +1,32 @@
+{
+  "version": 1,
+  "items": {
+    "1ee47c57-8bd4-430f-a877-0571d6f8cf9a": {
+      "id": "1ee47c57-8bd4-430f-a877-0571d6f8cf9a",
+      "emailId": "INBOX::1",
+      "messageId": "<m1@example.com>",
+      "subject": "Proposal",
+      "to": [
+        "ann@example.com",
+        "bob@example.com"
+      ],
+      "createdAt": "2026-10-01T09:00:00.000Z",
+      "remindAt": "2030-10-05T09:00:00.000Z",
+      "note": "ask about the budget",
+      "dueNotifiedAt": "2026-12-12T22:27:32.650Z"
+    },
+    "729d9e0b-6425-46e5-ad76-608c06882c8d": {
+      "id": "729d9e0b-6425-46e5-ad76-608c06882c8d",
+      "emailId": "Sent::4",
+      "messageId": "<m4@example.com>",
+      "subject": "Invoice 12",
+      "x-thread": "t-9",
+      "to": [
+        "billing@shop.example"
+      ],
+      "createdAt": "2026-10-01T09:00:00.000Z",
+      "remindAt": "2030-10-08T09:00:00.000Z"
+    }
+  },
+  "x-store": "unknown top-level key"
+}

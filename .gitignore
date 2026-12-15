@@ -1,0 +1,15 @@
+/target
+/dist
+# Local-only notes: machine paths and multi-agent coordination for this port.
+/docs/LOCAL.md
+/docs/TOOLS-AGENTS.md
+/docs/FEATURES-AGENTS.md
+.DS_Store
+__pycache__/
+
+# Tracked even when a global ignore file excludes them: an application commits its lockfile, and these are test
+# fixtures written by the TypeScript reference.
+!.gitignore
+!/Cargo.lock
+!/crates/*/tests/fixtures/**/*.sqlite
+!/crates/*/tests/fixtures/**/*.log

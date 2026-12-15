@@ -1,0 +1,11 @@
+FYI, see below.
+
+---------- Forwarded message ---------
+From: Travel Desk <travel@example.com>
+Date: Fri, Dec 12, 2026 at 9:00 AM
+Subject: Booking confirmed
+
+Your booking reference: BK7781X2 is confirmed.
+Check-in opens on Monday.
+
+Sent from my iPhone
