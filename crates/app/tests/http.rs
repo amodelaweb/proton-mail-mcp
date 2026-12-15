@@ -121,6 +121,8 @@ struct Idp {
     issuer: String,
     jwks: Arc<Mutex<Value>>,
     jwks_fetches: Arc<AtomicUsize>,
+    /// Fields added to the discovery document (set before the server first asks).
+    discovery_extra: Arc<Mutex<Value>>,
 }
 
 impl Idp {
@@ -133,10 +135,12 @@ impl Idp {
         );
         let jwks = Arc::new(Mutex::new(Value::Null));
         let jwks_fetches = Arc::new(AtomicUsize::new(0));
+        let discovery_extra = Arc::new(Mutex::new(json!({})));
         let idp = Self {
             issuer: issuer.clone(),
             jwks: Arc::clone(&jwks),
             jwks_fetches: Arc::clone(&jwks_fetches),
+            discovery_extra: Arc::clone(&discovery_extra),
         };
         idp.publish(keys);
         tokio::spawn(async move {
@@ -144,17 +148,29 @@ impl Idp {
                 let Ok((stream, _)) = listener.accept().await else {
                     return;
                 };
-                let (issuer, jwks, fetches) =
-                    (issuer.clone(), Arc::clone(&jwks), Arc::clone(&jwks_fetches));
+                let (issuer, jwks, fetches, extra) = (
+                    issuer.clone(),
+                    Arc::clone(&jwks),
+                    Arc::clone(&jwks_fetches),
+                    Arc::clone(&discovery_extra),
+                );
                 tokio::spawn(async move {
                     let service = hyper::service::service_fn(move |request: hyper::Request<_>| {
                         let body = match request.uri().path() {
-                            "/application/o/mail/.well-known/openid-configuration" => json!({
-                                "issuer": issuer,
-                                "jwks_uri": format!("{issuer}jwks/"),
-                                "authorization_endpoint": format!("{issuer}authorize/"),
-                                "token_endpoint": format!("{issuer}token/"),
-                            }),
+                            "/application/o/mail/.well-known/openid-configuration" => {
+                                let mut document = json!({
+                                    "issuer": issuer,
+                                    "jwks_uri": format!("{issuer}jwks/"),
+                                    "authorization_endpoint": format!("{issuer}authorize/"),
+                                    "token_endpoint": format!("{issuer}token/"),
+                                });
+                                for (name, value) in
+                                    extra.lock().unwrap().as_object().unwrap().clone()
+                                {
+                                    document[name] = value;
+                                }
+                                document
+                            }
                             "/application/o/mail/jwks/" => {
                                 fetches.fetch_add(1, Ordering::SeqCst);
                                 jwks.lock().unwrap().clone()
@@ -453,6 +469,12 @@ async fn metadata_and_every_refused_token() {
         .await
         .unwrap();
     assert!(!document.contains("offline_access"));
+    // Without PROTONMAIL_OAUTH_CLIENT_ID this server is no authorization server.
+    for path in ["/.well-known/oauth-authorization-server", "/oauth/register"] {
+        let url = format!("{}{path}", server.origin());
+        assert_eq!(http().get(&url).send().await.unwrap().status(), 404);
+        assert_eq!(http().post(&url).send().await.unwrap().status(), 404);
+    }
     let metadata =
         r#"resource_metadata="http://localhost/.well-known/oauth-protected-resource/mcp""#;
     let (status, challenge, session) = initialize_raw(&server, None).await;
@@ -1123,4 +1145,256 @@ async fn without_oauth_only_loopback_with_the_opt_in() {
         .await
         .unwrap();
     assert_eq!(response.status(), 404);
+}
+
+const CLIENT_ID: &str = "public-client";
+
+async fn get_json(url: &str) -> Value {
+    let response = http().get(url).send().await.unwrap();
+    assert_eq!(response.status(), 200, "{url}");
+    assert_eq!(response.headers()["content-type"], "application/json");
+    serde_json::from_str(&response.text().await.unwrap()).unwrap()
+}
+
+/// A registration POST: status and JSON body.
+async fn register(server: &Server, headers: &[(&str, &str)], body: String) -> (u16, Value) {
+    let mut request = http()
+        .post(format!("{}/oauth/register", server.origin()))
+        .header("content-type", "application/json")
+        .body(body);
+    for (name, value) in headers {
+        request = request.header(*name, *value);
+    }
+    let response = request.send().await.unwrap();
+    let status = response.status().as_u16();
+    let text = response.text().await.unwrap();
+    (
+        status,
+        serde_json::from_str(&text).unwrap_or(Value::String(text)),
+    )
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn url_only_setup_metadata_and_registration() {
+    let key = TestKey::ec("k1");
+    let idp = Idp::start(&[&key]).await;
+    *idp.discovery_extra.lock().unwrap() = json!({
+        "revocation_endpoint": format!("{}revoke/", idp.issuer),
+        "scopes_supported": ["openid", "offline_access", "mail.read"],
+    });
+    let server = Server::start(Some(&idp), &[("PROTONMAIL_OAUTH_CLIENT_ID", CLIENT_ID)]).await;
+
+    // The resource names this server as its authorization server; nothing else changes.
+    for path in [
+        "/.well-known/oauth-protected-resource/mcp",
+        "/.well-known/oauth-protected-resource",
+    ] {
+        assert_eq!(
+            get_json(&format!("{}{path}", server.origin())).await,
+            json!({ "resource": PUBLIC_URL, "authorization_servers": ["http://localhost"],
+                "scopes_supported": ["mail.read", "mail.draft", "mail.assist", "mail.send"],
+                "bearer_methods_supported": ["header"], "resource_name": "Proton Mail Bridge" })
+        );
+    }
+    // RFC 8414: the IdP's endpoints, this server's registration, offline_access because the IdP lists it.
+    let metadata = format!("{}/.well-known/oauth-authorization-server", server.origin());
+    assert_eq!(
+        get_json(&metadata).await,
+        json!({
+            "issuer": "http://localhost",
+            "authorization_endpoint": format!("{}authorize/", idp.issuer),
+            "token_endpoint": format!("{}token/", idp.issuer),
+            "revocation_endpoint": format!("{}revoke/", idp.issuer),
+            "registration_endpoint": "http://localhost/oauth/register",
+            "response_types_supported": ["code"],
+            "grant_types_supported": ["authorization_code", "refresh_token"],
+            "code_challenge_methods_supported": ["S256"],
+            "token_endpoint_auth_methods_supported": ["none"],
+            "scopes_supported": ["mail.read", "mail.draft", "mail.assist", "mail.send", "offline_access"],
+        })
+    );
+    assert_eq!(http().post(&metadata).send().await.unwrap().status(), 405);
+    let register_url = format!("{}/oauth/register", server.origin());
+    assert_eq!(
+        http().get(&register_url).send().await.unwrap().status(),
+        405
+    );
+    // A token-less request is still sent to the protected-resource metadata.
+    let (status, challenge, _) = initialize_raw(&server, None).await;
+    assert_eq!(status, 401);
+    assert!(challenge.unwrap().starts_with(
+        r#"Bearer resource_metadata="http://localhost/.well-known/oauth-protected-resource/mcp""#
+    ));
+
+    // What Claude sends: the secret-based method is replaced, nothing secret comes back.
+    let claude = json!({ "client_name": "Claude", "redirect_uris": ["https://claude.ai/api/mcp/auth_callback"],
+        "grant_types": ["authorization_code", "refresh_token"], "response_types": ["code"],
+        "token_endpoint_auth_method": "client_secret_post", "scope": "mail.read" });
+    let response = http()
+        .post(&register_url)
+        .header("content-type", "application/json")
+        .body(claude.to_string())
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), 201);
+    assert_eq!(response.headers()["cache-control"], "no-store");
+    let mut registered: Value = serde_json::from_str(&response.text().await.unwrap()).unwrap();
+    assert!(registered["client_id_issued_at"].as_i64().unwrap() > 1_700_000_000);
+    registered
+        .as_object_mut()
+        .unwrap()
+        .remove("client_id_issued_at");
+    assert_eq!(
+        registered,
+        json!({ "client_id": CLIENT_ID, "token_endpoint_auth_method": "none", "client_name": "Claude",
+            "redirect_uris": ["https://claude.ai/api/mcp/auth_callback"],
+            "grant_types": ["authorization_code", "refresh_token"], "response_types": ["code"] })
+    );
+    // The minimum: loopback redirects (Claude Code), defaults for the rest. The public URL's origin may register.
+    let (status, minimal) = register(
+        &server,
+        &[("origin", "http://localhost")],
+        json!({ "redirect_uris": ["http://localhost:33418/callback", "http://127.0.0.1:9/cb", "http://[::1]:9/cb"] })
+            .to_string(),
+    )
+    .await;
+    assert_eq!(status, 201, "{minimal}");
+    assert_eq!(minimal["client_id"], CLIENT_ID);
+    assert_eq!(
+        minimal["grant_types"],
+        json!(["authorization_code", "refresh_token"])
+    );
+    assert_eq!(minimal["response_types"], json!(["code"]));
+    assert!(minimal.get("client_secret").is_none() && minimal.get("client_name").is_none());
+
+    // Every refusal, with its RFC 7591 error code.
+    let too_large =
+        json!({ "redirect_uris": ["https://a.example/cb"], "client_name": "x".repeat(20_000) });
+    for (body, code) in [
+        ("not json".to_owned(), "invalid_client_metadata"),
+        (json!(["https://a.example/cb"]).to_string(), "invalid_client_metadata"),
+        (too_large.to_string(), "invalid_client_metadata"),
+        (json!({ "client_name": "x" }).to_string(), "invalid_redirect_uri"),
+        (json!({ "redirect_uris": [] }).to_string(), "invalid_redirect_uri"),
+        (json!({ "redirect_uris": "https://a.example/cb" }).to_string(), "invalid_redirect_uri"),
+        (json!({ "redirect_uris": [7] }).to_string(), "invalid_redirect_uri"),
+        (json!({ "redirect_uris": ["http://evil.example/cb"] }).to_string(), "invalid_redirect_uri"),
+        (json!({ "redirect_uris": ["https://a.example/cb#x"] }).to_string(), "invalid_redirect_uri"),
+        (json!({ "redirect_uris": ["javascript:alert(1)"] }).to_string(), "invalid_redirect_uri"),
+        (json!({ "redirect_uris": ["/relative"] }).to_string(), "invalid_redirect_uri"),
+        (
+            json!({ "redirect_uris": ["https://a.example/cb", "http://a.example/cb"] }).to_string(),
+            "invalid_redirect_uri",
+        ),
+        (
+            json!({ "redirect_uris": ["https://a.example/cb"], "grant_types": ["client_credentials"] }).to_string(),
+            "invalid_client_metadata",
+        ),
+        (
+            json!({ "redirect_uris": ["https://a.example/cb"], "grant_types": [] }).to_string(),
+            "invalid_client_metadata",
+        ),
+        (
+            json!({ "redirect_uris": ["https://a.example/cb"], "response_types": ["token"] }).to_string(),
+            "invalid_client_metadata",
+        ),
+    ] {
+        let (status, answer) = register(&server, &[], body.clone()).await;
+        assert_eq!((status, answer["error"].as_str()), (400, Some(code)), "{body:.80}: {answer}");
+        assert!(answer["error_description"].is_string());
+    }
+    // The transport's DNS-rebinding checks apply.
+    let good = json!({ "redirect_uris": ["https://a.example/cb"] }).to_string();
+    for headers in [
+        [("origin", "https://evil.example")],
+        [("host", "evil.example")],
+    ] {
+        assert_eq!(
+            register(&server, &headers, good.clone()).await.0,
+            403,
+            "{headers:?}"
+        );
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn url_only_setup_end_to_end() {
+    let key = TestKey::ec("k1");
+    let idp = Idp::start(&[&key]).await;
+    let server = Server::start(Some(&idp), &[("PROTONMAIL_OAUTH_CLIENT_ID", CLIENT_ID)]).await;
+    // A client that knows only the URL: 401 → protected-resource metadata → its authorization server's metadata
+    // (MCP authorization 2025-11-25) → registration → the IdP's endpoints.
+    let (_, challenge, _) = initialize_raw(&server, None).await;
+    let challenge = challenge.unwrap();
+    let at = challenge.find("resource_metadata=\"").unwrap() + 19;
+    let prm_url = &challenge[at..at + challenge[at..].find('"').unwrap()];
+    // Public URLs are http://localhost/...; the test reaches the server on its real address.
+    let local = |url: &str| url.replace("http://localhost", server.origin());
+    let prm = get_json(&local(prm_url)).await;
+    let issuer = prm["authorization_servers"][0].as_str().unwrap();
+    let as_metadata = get_json(&local(&format!(
+        "{issuer}/.well-known/oauth-authorization-server"
+    )))
+    .await;
+    assert_eq!(as_metadata["issuer"], issuer, "RFC 8414 §3.3");
+    // The IdP lists neither offline_access nor a revocation endpoint: neither is invented.
+    assert_eq!(
+        as_metadata["scopes_supported"],
+        json!(["mail.read", "mail.draft", "mail.assist", "mail.send"])
+    );
+    assert!(as_metadata.get("revocation_endpoint").is_none());
+    let response = http()
+        .post(local(
+            as_metadata["registration_endpoint"].as_str().unwrap(),
+        ))
+        .json(&json!({ "client_name": "e2e", "redirect_uris": ["http://127.0.0.1:5555/callback"] }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), 201);
+    let registered: Value = response.json().await.unwrap();
+    assert_eq!(registered["client_id"], CLIENT_ID);
+    // The client would now authorize at the IdP with that id; its token is what the fake IdP signs.
+    assert_eq!(
+        as_metadata["authorization_endpoint"],
+        format!("{}authorize/", idp.issuer)
+    );
+    assert_eq!(
+        as_metadata["token_endpoint"],
+        format!("{}token/", idp.issuer)
+    );
+    let mut claims = idp.claims("alice", "mail.read offline_access");
+    claims["azp"] = json!(CLIENT_ID);
+    let token = key.sign(&claims);
+    let client = connect(&server, Some(&token)).await;
+    assert!(client.list_all_tools().await.unwrap().len() > 10);
+    client.cancel().await.unwrap();
+
+    // An IdP that cannot be reached: 503, the PRM still answers.
+    let down = Server::start(
+        None,
+        &[
+            ("PROTONMAIL_OAUTH_ISSUER", "http://127.0.0.1:9/"),
+            ("PROTONMAIL_OAUTH_CLIENT_ID", CLIENT_ID),
+        ],
+    )
+    .await;
+    for _ in 0..2 {
+        let response = http()
+            .get(format!(
+                "{}/.well-known/oauth-authorization-server",
+                down.origin()
+            ))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(response.status(), 503);
+    }
+    let prm = get_json(&format!(
+        "{}/.well-known/oauth-protected-resource",
+        down.origin()
+    ))
+    .await;
+    assert_eq!(prm["authorization_servers"], json!(["http://localhost"]));
 }

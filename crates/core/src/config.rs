@@ -945,6 +945,7 @@ pub fn build_http_config(env: &impl EnvSource) -> Result<HttpServerConfig, Confi
             "PROTONMAIL_OAUTH_ALLOWED_SUBJECTS",
             "PROTONMAIL_OAUTH_ALLOWED_GROUPS",
             "PROTONMAIL_OAUTH_MODE_FROM",
+            "PROTONMAIL_OAUTH_CLIENT_ID",
         ] {
             if value(name).is_some() {
                 return Err(invalid(format!(
@@ -1038,6 +1039,7 @@ pub fn build_http_config(env: &impl EnvSource) -> Result<HttpServerConfig, Confi
             allowed_groups: list_env(env, "PROTONMAIL_OAUTH_ALLOWED_GROUPS"),
             scopes,
             mode_from,
+            client_id: value("PROTONMAIL_OAUTH_CLIENT_ID"),
         }),
         public_url,
         allowed_origins,
@@ -1652,6 +1654,13 @@ mod tests {
         .unwrap_err()
         .to_string();
         assert!(half.contains("PROTONMAIL_OAUTH_AUDIENCE"), "{half}");
+        let client = http(&[
+            ("PROTONMAIL_HTTP_INSECURE_NO_AUTH", "true"),
+            ("PROTONMAIL_OAUTH_CLIENT_ID", "public-client"),
+        ])
+        .unwrap_err()
+        .to_string();
+        assert!(client.contains("PROTONMAIL_OAUTH_CLIENT_ID"), "{client}");
     }
 
     #[test]
@@ -1671,6 +1680,7 @@ mod tests {
         assert_eq!(config.allowed_origins, Vec::<String>::new());
         assert_eq!(oauth.scopes, OAuthScopes::default());
         assert!(oauth.jwks_url.is_none() && oauth.allowed_subjects.is_empty());
+        assert_eq!(oauth.client_id, None);
         let with = |extra: &[(&'static str, &'static str)]| {
             let mut pairs = base.to_vec();
             pairs.extend_from_slice(extra);
@@ -1684,10 +1694,12 @@ mod tests {
             ("PROTONMAIL_OAUTH_ALLOWED_SUBJECTS", "alice, bob"),
             ("PROTONMAIL_OAUTH_ALLOWED_GROUPS", "mail-users"),
             ("PROTONMAIL_OAUTH_SCOPE_SEND", "mail:send"),
+            ("PROTONMAIL_OAUTH_CLIENT_ID", " public-client "),
         ])
         .unwrap()
         .oauth
         .unwrap();
+        assert_eq!(custom.client_id.as_deref(), Some("public-client"));
         assert_eq!(
             custom.audiences,
             ["client-id", "https://mail.example.com/mcp"]

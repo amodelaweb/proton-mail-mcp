@@ -142,11 +142,19 @@ struct KeyCache {
     fetched: Option<Instant>,
 }
 
+/// The issuer's OpenID / RFC 8414 document, kept for the JWKS URL and the authorization-server metadata (ADR-021).
+#[derive(Default)]
+struct DiscoveryCache {
+    document: Option<Value>,
+    fetched: Option<Instant>,
+}
+
 /// Checks bearer tokens for one resource. Shared by every request.
 pub struct Verifier {
     config: OAuthResourceConfig,
     http: reqwest::Client,
     cache: Mutex<KeyCache>,
+    discovery: Mutex<DiscoveryCache>,
 }
 
 impl Verifier {
@@ -162,6 +170,7 @@ impl Verifier {
                 jwks_url: config.jwks_url.clone(),
                 ..KeyCache::default()
             }),
+            discovery: Mutex::default(),
             config,
             http,
         })
@@ -280,9 +289,12 @@ impl Verifier {
         let jwks_url = match &cache.jwks_url {
             Some(url) => url.clone(),
             None => {
-                let url = self.discover_jwks_url().await?;
-                cache.jwks_url = Some(url.clone());
-                url
+                let document = self.issuer_metadata().await?;
+                let url = document["jwks_uri"].as_str().ok_or_else(|| {
+                    AuthError::Unavailable("The OAuth issuer's metadata has no jwks_uri".into())
+                })?;
+                cache.jwks_url = Some(url.to_owned());
+                url.to_owned()
             }
         };
         let set: JwkSet = self.get_json(&jwks_url).await?;
@@ -300,8 +312,33 @@ impl Verifier {
         Ok(())
     }
 
+    /// The issuer's metadata document, cached like the keys: refetched after [`JWKS_MAX_AGE`] (the old one is kept if
+    /// that fails), and after a failure not asked again for [`UNKNOWN_KEY_REFETCH`], so unauthenticated requests for
+    /// this server's own metadata cannot make it hammer a down IdP.
+    pub async fn issuer_metadata(&self) -> Result<Value, AuthError> {
+        let mut cache = self.discovery.lock().await;
+        let max_age = if cache.document.is_some() {
+            JWKS_MAX_AGE
+        } else {
+            UNKNOWN_KEY_REFETCH
+        };
+        if cache.fetched.is_none_or(|at| at.elapsed() >= max_age) {
+            cache.fetched = Some(Instant::now());
+            match self.discover().await {
+                Ok(document) => cache.document = Some(document),
+                Err(error) if cache.document.is_none() => return Err(error),
+                Err(_) => {}
+            }
+        }
+        cache.document.clone().ok_or_else(|| {
+            AuthError::Unavailable(
+                "The OAuth issuer's metadata could not be loaded; retrying shortly".into(),
+            )
+        })
+    }
+
     /// OpenID Connect discovery, then RFC 8414. The document must name the configured issuer.
-    async fn discover_jwks_url(&self) -> Result<String, AuthError> {
+    async fn discover(&self) -> Result<Value, AuthError> {
         let issuer = &self.config.issuer;
         let trimmed = issuer.trim_end_matches('/');
         let mut candidates = vec![format!("{trimmed}/.well-known/openid-configuration")];
@@ -315,14 +352,10 @@ impl Verifier {
         for candidate in candidates {
             match self.get_json::<Value>(&candidate).await {
                 Ok(document) => {
-                    if document["issuer"].as_str() != Some(issuer.as_str()) {
-                        last = format!("{candidate} names another issuer");
-                        continue;
+                    if document["issuer"].as_str() == Some(issuer.as_str()) {
+                        return Ok(document);
                     }
-                    if let Some(jwks) = document["jwks_uri"].as_str() {
-                        return Ok(jwks.to_owned());
-                    }
-                    last = format!("{candidate} has no jwks_uri");
+                    last = format!("{candidate} names another issuer");
                 }
                 Err(AuthError::Unavailable(why)) => last = why,
                 Err(other) => return Err(other),

@@ -35,12 +35,30 @@ Claude ──HTTPS──▶ reverse proxy ──▶ proton-mail-mcp mcp --http �
    - Sign-in: OAuth, *your own OAuth client*: the client ID (and secret for a confidential client).
    - *Connect*, sign in at your IdP, approve the scopes. Enable it in a chat under *+ › Connectors*.
 
+   With [URL-only setup](#url-only-setup) the client ID is not needed: leave the OAuth fields empty.
+
 Claude connects from Anthropic's cloud, even from the Desktop app, so the server and the IdP must be reachable from
 the internet on port 443. If you restrict access by IP, allow
 [Anthropic's ranges](https://platform.claude.com/docs/en/api/ip-addresses).
 
 > **Try one sign-in first.** Claude sends the `resource` parameter (RFC 8707). Some IdPs refuse it with
 > `invalid_target`; Authentik's docs suggest it might (not tested). See [Troubleshooting](#troubleshooting).
+
+## URL-only setup
+
+Claude configures a connector from the URL alone only when the authorization server lets it register itself
+(RFC 7591 dynamic client registration). Many IdPs do not allow that without credentials (Authentik needs an
+authenticated request), so users have to type a client ID. To avoid it, create a **public** client in the IdP (PKCE,
+no secret, strict redirect URIs) and set:
+
+```sh
+PROTONMAIL_OAUTH_CLIENT_ID=<the public client's ID>
+```
+
+The server then names itself as the authorization server: it serves `/.well-known/oauth-authorization-server` with
+the IdP's own authorization, token and revocation endpoints, and a registration endpoint, `POST /oauth/register`, that
+answers every client with that client ID and no secret. Sign-in, consent and tokens stay at the IdP, which still
+checks its own redirect URI list; registration grants nothing. Proxy these two paths as well.
 
 ## Modes
 
@@ -75,6 +93,7 @@ the internet on port 443. If you restrict access by IP, allow
 | `PROTONMAIL_OAUTH_MODE_FROM` | `scope` | `scope` or `groups` |
 | `PROTONMAIL_OAUTH_GROUPS_CLAIM` | `groups` | Claim holding the groups |
 | `PROTONMAIL_OAUTH_GROUP_READ`/`_DRAFT`/`_ASSIST`/`_SEND` | – | Group names, for `groups` mode |
+| `PROTONMAIL_OAUTH_CLIENT_ID` | – | The IdP's public client, for [URL-only setup](#url-only-setup) |
 | `PROTONMAIL_HTTP_ALLOWED_ORIGINS` | none | Extra browser origins allowed |
 | `PROTONMAIL_HTTP_INSECURE_NO_AUTH` | `false` | Local testing only, below |
 
@@ -94,7 +113,8 @@ From Authentik's documentation, not yet tried on a live instance. Replace the ho
 2. **Scopes:** *Customization › Property Mappings*, four *Scope Mappings* named `mail.read`, `mail.draft`,
    `mail.assist`, `mail.send`, each with a consent description and the expression `return {}`.
 3. **Provider:** an *OAuth2/OpenID Provider* used by nothing else:
-   - Confidential client; note the client ID and secret.
+   - Confidential client; note the client ID and secret. For [URL-only setup](#url-only-setup): a public client,
+     and set `PROTONMAIL_OAUTH_CLIENT_ID` to its ID.
    - Redirect URI (strict): `https://claude.ai/api/mcp/auth_callback`. For Claude Code also add, as regex,
      `^http://localhost:[0-9]+/callback$` and `^http://127\.0\.0\.1:[0-9]+/callback$`.
    - Signing key from step 1. Advanced: the four mail mappings and `offline_access`; access token validity
@@ -125,8 +145,8 @@ From Authentik's documentation, not yet tried on a live instance. Replace the ho
 (`return {"groups": [g.name for g in request.user.ak_groups.all()]}`) and turn on *Include claims in id_token* on
 the provider.
 
-Register Claude by hand as above: Authentik's dynamic client registration needs an authenticated request, which
-Claude does not send.
+Register Claude by hand as above, or use [URL-only setup](#url-only-setup): Authentik's dynamic client registration
+needs an authenticated request, which Claude does not send.
 
 ## Troubleshooting
 
@@ -140,7 +160,9 @@ Claude does not send.
 | `403` with an `Origin` header | A browser origin not listed in `PROTONMAIL_HTTP_ALLOWED_ORIGINS` |
 | `404` | Session ended or the token changed user or shrank; the client opens a new session |
 | Approval prompts never appear in claude.ai | claude.ai chats don't show this server's prompts. `PROTONMAIL_APPROVAL=require` then refuses sends; use `assisted` and let Claude ask in the chat. Claude Code shows the prompts |
-| Connector can't reach the server | Port must be 443 and public; check the proxy forwards all three paths |
+| Connector can't reach the server | Port must be 443 and public; check the proxy forwards all three paths (five with URL-only setup) |
+| Claude asks for a client ID | `PROTONMAIL_OAUTH_CLIENT_ID` is not set, or `/.well-known/oauth-authorization-server` is not proxied |
+| URL-only setup: `503` on `/.well-known/oauth-authorization-server` | The IdP's discovery document could not be loaded or names no authorization or token endpoint |
 
 ## Security
 
@@ -160,6 +182,19 @@ For client authors and debugging. Background: `research/remote-mcp-oauth.md`.
 - **Discovery:** a request without a token gets `401` with `WWW-Authenticate: Bearer resource_metadata="…",
   scope="mail.read mail.draft mail.assist mail.send"`. The RFC 9728 document names the IdP, lists the four scopes
   (never `offline_access`) and has `resource` equal to `PROTONMAIL_PUBLIC_URL`.
+- **URL-only setup** (`PROTONMAIL_OAUTH_CLIENT_ID`): the RFC 9728 document names this server's origin instead of the
+  IdP. That origin is the RFC 8414 issuer, so its metadata lives at `/.well-known/oauth-authorization-server` and
+  nowhere path-inserted; `/.well-known/openid-configuration` is not served, since this server issues no ID tokens and
+  MCP clients try the OAuth document first. Its endpoints come from the IdP's discovery document (cached like the
+  keys). `scopes_supported` lists the four scopes, plus `offline_access` only when the IdP's own metadata lists it, so
+  a client that adds it to stay signed in asks for something the IdP grants. `POST /oauth/register` takes a JSON
+  client metadata document (16 KiB at most): `redirect_uris` must be `https`, or `http` on a loopback address, without
+  a fragment (`invalid_redirect_uri`); `grant_types` may hold `authorization_code` and `refresh_token`, and
+  `response_types` only `code` (`invalid_client_metadata`). The answer is `201` with the configured client ID,
+  `token_endpoint_auth_method: "none"` whatever was asked, and the redirect URIs, grant and response types and
+  `client_name` echoed. Nothing is stored. The IdP must not add an RFC 9207 `iss` to its authorization response
+  (Authentik does not): clients compare it with this server's issuer and stop. The `Host` and `Origin` checks below apply. Tokens are checked exactly as
+  without it: their `iss` is the IdP.
 - **Tokens:** only from the `Authorization` header (never a query string or body). Checked: signature against the
   IdP's JWKS (cached one hour, refetched at most every 30 s for an unknown key id), `iss`, `aud`, `exp` (required),
   `nbf`/`iat` with 60 s leeway, allow-lists, mode. Tokens are never logged.

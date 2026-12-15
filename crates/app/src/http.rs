@@ -10,7 +10,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::task::{Context, Poll};
 
 use bytes::Bytes;
-use http_body_util::{BodyExt, Full, combinators::BoxBody};
+use http_body_util::{BodyExt, Full, Limited, combinators::BoxBody};
 use hyper::body::{Frame, Incoming};
 use hyper::{Method, Request, Response, StatusCode, header};
 use hyper_util::rt::TokioIo;
@@ -41,6 +41,13 @@ type Service = StreamableHttpService<McpServer<SessionLayer>, LocalSessionManage
 
 const SESSION_HEADER: &str = "mcp-session-id";
 const METADATA_PATH: &str = "/.well-known/oauth-protected-resource";
+/// RFC 8414 metadata of this server as an authorization server, with PROTONMAIL_OAUTH_CLIENT_ID (ADR-021). The issuer is
+/// the bare origin, so clients look here and nowhere path-inserted.
+const AS_METADATA_PATH: &str = "/.well-known/oauth-authorization-server";
+/// RFC 7591 registration, with PROTONMAIL_OAUTH_CLIENT_ID.
+const REGISTER_PATH: &str = "/oauth/register";
+/// A client metadata document is a few hundred bytes.
+const MAX_REGISTRATION_BYTES: usize = 16 * 1024;
 
 tokio::task_local! {
     /// The token of the `initialize` request being served: the session factory reads it. `None`: no OAuth.
@@ -54,6 +61,11 @@ pub struct HttpServer {
     endpoint: String,
     /// Where the RFC 9728 document of this resource is served.
     metadata_url: String,
+    /// `scheme://host[:port]` of the public URL: the issuer this server names when it fronts the IdP (ADR-021).
+    origin: String,
+    /// The `Host` values and browser origins the MCP transport accepts, checked the same way on registration.
+    hosts: Vec<String>,
+    origins: Vec<String>,
     verifier: Option<Verifier>,
     service: Service,
     sessions: Arc<LocalSessionManager>,
@@ -110,8 +122,8 @@ impl HttpServer {
             },
             Arc::clone(&sessions),
             StreamableHttpServerConfig::default()
-                .with_allowed_hosts(hosts)
-                .with_allowed_origins(origins)
+                .with_allowed_hosts(hosts.clone())
+                .with_allowed_origins(origins.clone())
                 .enforce_origin_validation(),
         );
         let verifier = config.oauth.clone().map(Verifier::new).transpose()?;
@@ -119,6 +131,9 @@ impl HttpServer {
             config,
             endpoint,
             metadata_url: metadata_url.to_string(),
+            origin: public.origin().ascii_serialization(),
+            hosts,
+            origins,
             verifier,
             service,
             sessions,
@@ -135,19 +150,216 @@ impl HttpServer {
             .iter()
             .map(|(scope, _)| *scope)
             .collect();
+        // With a pre-registered client, this server fronts the IdP so clients can register from the URL alone.
+        let authorization_server = match config.client_id {
+            Some(_) => &self.origin,
+            None => &config.issuer,
+        };
         let document = json!({
             "resource": self.config.public_url,
-            "authorization_servers": [config.issuer],
+            "authorization_servers": [authorization_server],
             "scopes_supported": scopes,
             "bearer_methods_supported": ["header"],
             "resource_name": "Proton Mail Bridge",
         });
-        let mut response = text(StatusCode::OK, document.to_string());
+        json_response(StatusCode::OK, &document)
+    }
+
+    /// RFC 8414 metadata naming this server as the issuer: the IdP's own endpoints, plus a registration endpoint that
+    /// hands out the pre-registered public client.
+    async fn authorization_server_metadata(&self, verifier: &Verifier) -> Response<Body> {
+        let idp = match verifier.issuer_metadata().await {
+            Ok(idp) => idp,
+            Err(AuthError::Unavailable(why)) => {
+                return text(
+                    StatusCode::SERVICE_UNAVAILABLE,
+                    format!("The OAuth issuer's metadata could not be loaded: {why}"),
+                );
+            }
+            Err(_) => return text(StatusCode::SERVICE_UNAVAILABLE, String::new()),
+        };
+        let (Some(authorize), Some(token)) = (
+            idp["authorization_endpoint"].as_str(),
+            idp["token_endpoint"].as_str(),
+        ) else {
+            return text(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "The OAuth issuer's metadata names no authorization_endpoint or token_endpoint."
+                    .into(),
+            );
+        };
+        let config = verifier.config();
+        let mut scopes: Vec<&str> = config
+            .scopes
+            .by_mode()
+            .iter()
+            .map(|(scope, _)| *scope)
+            .collect();
+        // Only where the IdP grants it: a client may add it to stay signed in (MCP authorization, scope selection).
+        if idp["scopes_supported"]
+            .as_array()
+            .is_some_and(|listed| listed.iter().any(|s| s == "offline_access"))
+        {
+            scopes.push("offline_access");
+        }
+        let mut document = json!({
+            "issuer": self.origin,
+            "authorization_endpoint": authorize,
+            "token_endpoint": token,
+            "registration_endpoint": format!("{}{REGISTER_PATH}", self.origin),
+            "response_types_supported": ["code"],
+            "grant_types_supported": ["authorization_code", "refresh_token"],
+            "code_challenge_methods_supported": ["S256"],
+            "token_endpoint_auth_methods_supported": ["none"],
+            "scopes_supported": scopes,
+        });
+        if let Some(revoke) = idp["revocation_endpoint"].as_str() {
+            document["revocation_endpoint"] = json!(revoke);
+        }
+        json_response(StatusCode::OK, &document)
+    }
+
+    /// RFC 7591 registration that registers nothing: every client gets the IdP's pre-registered public client, and
+    /// the IdP still enforces its own redirect URIs. The metadata is checked so a client learns its mistake here.
+    async fn register(&self, client_id: &str, request: Request<Incoming>) -> Response<Body> {
+        if let Some(refused) = self.check_host_and_origin(request.headers()) {
+            return refused;
+        }
+        let error = |code: &str, description: &str| {
+            json_response(
+                StatusCode::BAD_REQUEST,
+                &json!({ "error": code, "error_description": description }),
+            )
+        };
+        let body = match Limited::new(request.into_body(), MAX_REGISTRATION_BYTES)
+            .collect()
+            .await
+        {
+            Ok(body) => body.to_bytes(),
+            Err(_) => {
+                return error(
+                    "invalid_client_metadata",
+                    "The client metadata is too large.",
+                );
+            }
+        };
+        let Ok(Value::Object(metadata)) = serde_json::from_slice::<Value>(&body) else {
+            return error(
+                "invalid_client_metadata",
+                "The body must be a JSON object of client metadata.",
+            );
+        };
+        let Some(redirect_uris) = metadata
+            .get("redirect_uris")
+            .and_then(Value::as_array)
+            .filter(|uris| !uris.is_empty())
+        else {
+            return error("invalid_redirect_uri", "redirect_uris is required.");
+        };
+        if !redirect_uris
+            .iter()
+            .all(|uri| uri.as_str().is_some_and(redirect_uri_allowed))
+        {
+            return error(
+                "invalid_redirect_uri",
+                "Each redirect URI must be an https URL, or http on a loopback address, without a fragment.",
+            );
+        }
+        let subset = |name: &str, allowed: &[&str]| -> Result<Value, Response<Body>> {
+            match metadata.get(name) {
+                None => Ok(json!(allowed)),
+                Some(Value::Array(values))
+                    if !values.is_empty()
+                        && values
+                            .iter()
+                            .all(|v| v.as_str().is_some_and(|v| allowed.contains(&v))) =>
+                {
+                    Ok(Value::Array(values.clone()))
+                }
+                Some(_) => Err(error(
+                    "invalid_client_metadata",
+                    &format!("{name} may only contain: {}.", allowed.join(", ")),
+                )),
+            }
+        };
+        let grant_types = match subset("grant_types", &["authorization_code", "refresh_token"]) {
+            Ok(value) => value,
+            Err(response) => return response,
+        };
+        let response_types = match subset("response_types", &["code"]) {
+            Ok(value) => value,
+            Err(response) => return response,
+        };
+        // A requested secret-based method is replaced (RFC 7591 §3.2.1): the client is public.
+        let mut registered = json!({
+            "client_id": client_id,
+            "client_id_issued_at": chrono::Utc::now().timestamp(),
+            "token_endpoint_auth_method": "none",
+            "redirect_uris": redirect_uris,
+            "grant_types": grant_types,
+            "response_types": response_types,
+        });
+        if let Some(name) = metadata.get("client_name").and_then(Value::as_str) {
+            registered["client_name"] = json!(name);
+        }
+        logger().info(
+            "OAuth client registration answered with the pre-registered client",
+            "HTTP",
+            Some(json!({ "clientName": registered["client_name"], "redirectUris": redirect_uris })),
+        );
+        let mut response = json_response(StatusCode::CREATED, &registered);
         response.headers_mut().insert(
-            header::CONTENT_TYPE,
-            header::HeaderValue::from_static("application/json"),
+            header::CACHE_CONTROL,
+            header::HeaderValue::from_static("no-store"),
         );
         response
+    }
+
+    /// The DNS-rebinding checks the MCP transport makes: a known `Host`, and an `Origin`, when sent, that is ours or
+    /// listed.
+    fn check_host_and_origin(&self, headers: &header::HeaderMap) -> Option<Response<Body>> {
+        let host = headers
+            .get(header::HOST)
+            .and_then(|value| value.to_str().ok())
+            .and_then(|value| value.parse::<hyper::http::uri::Authority>().ok());
+        let host_allowed = host.is_some_and(|authority| {
+            let name = authority
+                .host()
+                .trim_start_matches('[')
+                .trim_end_matches(']')
+                .to_ascii_lowercase();
+            let full = authority.as_str().to_ascii_lowercase();
+            self.hosts
+                .iter()
+                .any(|allowed| allowed.eq_ignore_ascii_case(&name) || *allowed == full)
+        });
+        if !host_allowed {
+            return Some(text(
+                StatusCode::FORBIDDEN,
+                "Forbidden: Host header is not allowed".into(),
+            ));
+        }
+        let origin_allowed = headers.get(header::ORIGIN).is_none_or(|value| {
+            value
+                .to_str()
+                .ok()
+                .and_then(|value| url::Url::parse(value).ok())
+                .and_then(|url| {
+                    Some(format!(
+                        "{}://{}:{}",
+                        url.scheme(),
+                        url.host_str()?,
+                        url.port_or_known_default()?
+                    ))
+                })
+                .is_some_and(|origin| self.origins.contains(&origin))
+        });
+        (!origin_allowed).then(|| {
+            text(
+                StatusCode::FORBIDDEN,
+                "Forbidden: Origin is not allowed".into(),
+            )
+        })
     }
 
     fn refuse(&self, error: &AuthError) -> Response<Body> {
@@ -239,6 +451,24 @@ impl HttpServer {
                 Method::GET | Method::HEAD => self.metadata(verifier),
                 _ => text(StatusCode::METHOD_NOT_ALLOWED, "Method not allowed".into()),
             };
+        }
+        if let Some(verifier) = &self.verifier
+            && let Some(client_id) = &verifier.config().client_id
+        {
+            if path == AS_METADATA_PATH {
+                return match *request.method() {
+                    Method::GET | Method::HEAD => {
+                        self.authorization_server_metadata(verifier).await
+                    }
+                    _ => text(StatusCode::METHOD_NOT_ALLOWED, "Method not allowed".into()),
+                };
+            }
+            if path == REGISTER_PATH {
+                return match *request.method() {
+                    Method::POST => self.register(client_id, request).await,
+                    _ => text(StatusCode::METHOD_NOT_ALLOWED, "Method not allowed".into()),
+                };
+            }
         }
         if path != self.endpoint {
             return text(StatusCode::NOT_FOUND, "Not found".into());
@@ -363,6 +593,30 @@ fn text(status: StatusCode, body: String) -> Response<Body> {
     let mut response = Response::new(Full::new(Bytes::from(body)).boxed());
     *response.status_mut() = status;
     response
+}
+
+fn json_response(status: StatusCode, document: &Value) -> Response<Body> {
+    let mut response = text(status, document.to_string());
+    response.headers_mut().insert(
+        header::CONTENT_TYPE,
+        header::HeaderValue::from_static("application/json"),
+    );
+    response
+}
+
+/// RFC 7591 / OAuth 2.1: an https redirect, or http to a loopback address (native apps, RFC 8252 §7.3).
+fn redirect_uri_allowed(raw: &str) -> bool {
+    let Ok(uri) = url::Url::parse(raw) else {
+        return false;
+    };
+    let loopback = match uri.host() {
+        Some(url::Host::Domain(domain)) => domain.eq_ignore_ascii_case("localhost"),
+        Some(url::Host::Ipv4(ip)) => ip.is_loopback(),
+        Some(url::Host::Ipv6(ip)) => ip.is_loopback(),
+        None => false,
+    };
+    uri.fragment().is_none()
+        && (uri.scheme() == "https" && uri.host().is_some() || uri.scheme() == "http" && loopback)
 }
 
 /// The MCP server of one session: its own tool context, with the policy its token allows.

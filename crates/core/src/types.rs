@@ -1167,6 +1167,9 @@ pub struct OAuthResourceConfig {
     pub scopes: OAuthScopes,
     /// Where a token's safety mode comes from (PROTONMAIL_OAUTH_MODE_FROM).
     pub mode_from: ModeSource,
+    /// The IdP's pre-registered public client (PROTONMAIL_OAUTH_CLIENT_ID). Set: this server publishes its own
+    /// authorization-server metadata and answers registration with this id (ADR-021).
+    pub client_id: Option<String>,
 }
 
 /// The claim that picks a token's safety mode.
