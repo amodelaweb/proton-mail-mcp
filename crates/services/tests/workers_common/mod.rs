@@ -1,6 +1,7 @@
 //! Shared by the background-sync, delivery-queue and snooze tests.
 #![allow(dead_code, clippy::unwrap_used)]
 
+#[cfg(unix)]
 use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 
@@ -62,6 +63,7 @@ pub fn read_json(dir: &Path, file: &str) -> serde_json::Value {
 }
 
 /// Makes `dir` unwritable (no new lock or temp file); false when that cannot work (running as root).
+#[cfg(unix)]
 pub fn make_read_only(dir: &Path) -> bool {
     std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o500)).unwrap();
     if std::fs::write(dir.join(".probe"), "x").is_ok() {
@@ -72,9 +74,19 @@ pub fn make_read_only(dir: &Path) -> bool {
     true
 }
 
+#[cfg(unix)]
 pub fn make_writable(dir: &Path) {
     std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700)).unwrap();
 }
+
+/// Windows' read-only attribute does not stop new files in a directory, so the tests that need it skip.
+#[cfg(not(unix))]
+pub fn make_read_only(_dir: &Path) -> bool {
+    false
+}
+
+#[cfg(not(unix))]
+pub fn make_writable(_dir: &Path) {}
 
 pub fn fixture(store: &str, file: &str) -> String {
     std::fs::read_to_string(

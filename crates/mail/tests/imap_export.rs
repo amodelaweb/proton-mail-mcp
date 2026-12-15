@@ -6,6 +6,7 @@
 mod attach_common;
 mod imap_common;
 
+#[cfg(unix)]
 use std::path::Path;
 
 use attach_common::*;
@@ -14,7 +15,9 @@ use pmb_core::helpers::create_email_id;
 use pmb_core::thread_print::{ThreadCandidate, ThreadCopy};
 use pmb_core::types::ProtonRuntimeConfig;
 use pmb_mail::SimpleImapService;
-use pmb_mail::simple_imap::{PrintFormat, SaveAttachmentsInput, ThreadLookup, attachment_dir_name};
+use pmb_mail::simple_imap::{PrintFormat, ThreadLookup};
+#[cfg(unix)]
+use pmb_mail::simple_imap::{SaveAttachmentsInput, attachment_dir_name};
 use pmb_mail::testing::fake_bridge::{FakeBridge, FakeFolder};
 
 const PNG: &str = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==";
@@ -431,6 +434,7 @@ async fn a_message_seen_only_through_all_mail_or_a_label_is_looked_up_in_the_rea
     );
 }
 
+#[cfg(unix)]
 fn pdf_runtime(dirs: &Dirs) -> ProtonRuntimeConfig {
     ProtonRuntimeConfig {
         pdf_browser: Some("/bin/sh".into()),

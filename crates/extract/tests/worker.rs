@@ -118,6 +118,7 @@ fn child_pids() -> Vec<u32> {
         .collect()
 }
 
+#[cfg(unix)]
 fn alive(pid: u32) -> bool {
     Command::new("kill")
         .args(["-0", &pid.to_string()])
@@ -174,6 +175,7 @@ fn opts(timeout_ms: Option<u64>) -> OfficeAsyncOptions {
 }
 
 /// The CPU time of this process's reaped children.
+#[cfg(unix)]
 fn children_cpu_time() -> Duration {
     use nix::sys::resource::{UsageWho, getrusage};
     let usage = getrusage(UsageWho::RUSAGE_CHILDREN).expect("getrusage");
@@ -184,6 +186,7 @@ fn children_cpu_time() -> Duration {
 }
 
 /// Millions of runs without text: the scan is long and ends in "no text".
+#[cfg(unix)]
 fn heavy() -> Vec<u8> {
     build_docx(&"<w:r></w:r>".repeat(2_800_000))
 }
@@ -240,6 +243,11 @@ async fn oversized_damaged_and_bomb_are_refused() {
     );
 }
 
+/// Measured with getrusage, which Windows does not have.
+#[cfg(not(unix))]
+async fn timeout_kills_the_child_and_the_next_read_works() {}
+
+#[cfg(unix)]
 async fn timeout_kills_the_child_and_the_next_read_works() {
     let heavy = heavy();
     // The child's CPU time, not wall-clock time (which on a busy machine measures the load): read whole, `heavy`

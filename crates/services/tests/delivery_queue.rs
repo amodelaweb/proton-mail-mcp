@@ -1045,6 +1045,7 @@ async fn the_queue_refuses_a_data_dir_of_another_account_and_never_sends_its_pen
     assert_eq!(smtp.sent(), 0);
 }
 
+#[cfg(unix)]
 #[tokio::test]
 async fn a_queue_file_that_cannot_be_read_is_an_error_and_is_left_untouched() {
     let dir = tempfile::tempdir().unwrap();

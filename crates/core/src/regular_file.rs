@@ -88,8 +88,6 @@ pub fn read_regular_file(path: &Path, max_bytes: Option<u64>) -> Result<String, 
 
 #[cfg(test)]
 mod tests {
-    use std::time::{Duration, Instant};
-
     use super::*;
 
     #[test]
@@ -121,6 +119,8 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn fifo_directory_dangling_symlink_and_symlink_to_fifo_are_rejected_without_hanging() {
+        use std::time::{Duration, Instant};
+
         let dir = tempfile::tempdir().unwrap();
         let path = |name: &str| dir.path().join(name);
         assert!(

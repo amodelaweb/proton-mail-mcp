@@ -197,6 +197,7 @@ async fn without_protonmail_ocr_command_an_image_only_pdf_fails_exactly_as_befor
 }
 
 /// Prints the file's extension and the second argument, with shell builtins only.
+#[cfg(unix)]
 fn ocr_stub() -> (tempfile::TempDir, std::path::PathBuf) {
     use std::os::unix::fs::PermissionsExt;
     let dir = tempfile::tempdir().unwrap();
@@ -210,7 +211,12 @@ fn ocr_stub() -> (tempfile::TempDir, std::path::PathBuf) {
     (dir, path)
 }
 
+/// The OCR stand-in is a shell script, so this runs on Unix only.
+#[cfg(not(unix))]
+async fn with_protonmail_ocr_command_an_image_only_pdf_is_read_by_the_ocr_program() {}
+
 /// The image half is in imap_attachments.rs; this is the image-only PDF, page by page.
+#[cfg(unix)]
 async fn with_protonmail_ocr_command_an_image_only_pdf_is_read_by_the_ocr_program() {
     let (_guard, stub) = ocr_stub();
     let runtime = with_runtime(|r| r.ocr_command = Some(s(&stub)));

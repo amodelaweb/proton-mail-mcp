@@ -558,6 +558,7 @@ async fn a_message_that_is_already_in_the_snooze_folder_cannot_be_snoozed_again(
 
 // ---- json-store-read-errors, events ---------------------------------------------------------------------------
 
+#[cfg(unix)]
 #[tokio::test]
 async fn a_snooze_file_that_cannot_be_read_is_an_error_and_invalid_json_is_set_aside() {
     let dir = tempfile::tempdir().unwrap();

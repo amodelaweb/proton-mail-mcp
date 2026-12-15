@@ -13,7 +13,9 @@ use pmb_mail::testing::fake_bridge::{FakeBridge, FakeFolder, MessageOptions, cre
 use pmb_mail::testing::fake_smtp::{FakeSmtpOptions, start_fake_smtp};
 use pmb_services::rules::RulePatch;
 use pmb_tools::Dispatcher;
-use pmb_tools::rules_runner::{RulesOutcome, run_rules_on_new_mail};
+#[cfg(unix)]
+use pmb_tools::rules_runner::RulesOutcome;
+use pmb_tools::rules_runner::run_rules_on_new_mail;
 use serde_json::json;
 use tempfile::TempDir;
 
