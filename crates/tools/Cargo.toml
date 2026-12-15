@@ -27,7 +27,7 @@ indexmap.workspace = true
 # Only the model types (Tool) for the tool list; the server lives in crates/app.
 rmcp.workspace = true
 # The embedding endpoint (PROTONMAIL_EMBEDDINGS_URL); research has no HTTP client yet.
-reqwest = { version = "0.12", default-features = false, features = ["rustls-tls"] }
+reqwest = { version = "0.13", default-features = false, features = ["rustls-no-provider"] }
 
 [features]
 # Test seams (drafts::testing) for the integration tests; never on in the app.

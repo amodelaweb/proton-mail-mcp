@@ -26,12 +26,12 @@ anyhow = "1"
 tokio = { version = "1", features = ["full"] }
 chrono = { version = "0.4", default-features = false, features = ["std", "clock", "serde"] }
 regex = "1"
-fancy-regex = "0.14"
+fancy-regex = "0.21"
 indexmap = { version = "2", features = ["serde"] }
-sha2 = "0.10"
-md-5 = "0.10"
+sha2 = "0.11"
+md-5 = "0.11"
 hex = "0.4"
-base64 = "0.22"
+base64 = "0.23"
 uuid = { version = "1", features = ["v4"] }
 url = "2"
 percent-encoding = "2"
@@ -48,13 +48,11 @@ mail-send = { version = "0.7", default-features = false, features = ["ring", "tl
 futures = "0.3"
 
 # MCP (research/mcp-sdk.md)
-rmcp = { version = "3.13", default-features = false, features = ["server", "transport-io", "elicitation", "client", "transport-child-process"] }
+rmcp = { version = "3.15", default-features = false, features = ["server", "transport-io", "elicitation", "client", "transport-child-process"] }
 
 # Index and attachments (research/attachments-and-sqlite.md)
-rusqlite = { version = "0.41", features = ["bundled", "functions"] }
+rusqlite = { version = "0.44", features = ["bundled", "functions"] }
 pdf_oxide = "=0.3.78"
-zip = { version = "4", default-features = false, features = ["deflate"] }
-quick-xml = "0.38"
 
 [workspace.lints.rust]
 unsafe_code = "forbid"

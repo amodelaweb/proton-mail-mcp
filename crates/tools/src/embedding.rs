@@ -332,6 +332,7 @@ impl EmbeddingService {
             return Err(EmbeddingError(error.clone()));
         }
         let label = &self.endpoint_label;
+        pmb_core::tls::install_default_provider();
         let client = reqwest::Client::builder()
             // A redirect could hand the mail text to another host.
             .redirect(reqwest::redirect::Policy::none())

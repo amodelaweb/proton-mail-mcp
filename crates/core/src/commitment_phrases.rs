@@ -31,7 +31,10 @@ fn is(pattern: &fancy_regex::Regex, text: &str) -> bool {
     pattern.is_match(text).unwrap_or(false)
 }
 
-fn captures<'t>(pattern: &fancy_regex::Regex, text: &'t str) -> Option<fancy_regex::Captures<'t>> {
+fn captures<'t>(
+    pattern: &fancy_regex::Regex,
+    text: &'t str,
+) -> Option<fancy_regex::Captures<'t, str>> {
     pattern.captures(text).ok().flatten()
 }
 

@@ -3,6 +3,9 @@ name = "proton-mail-mcp"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+authors.workspace = true
 publish = false
 
 [lib]
@@ -33,7 +36,7 @@ pmb-mail.workspace = true
 pmb-index.workspace = true
 chrono.workspace = true
 base64.workspace = true
-reqwest = { version = "0.12", default-features = false, features = ["rustls-tls"] }
+reqwest = { version = "0.13", default-features = false, features = ["rustls-no-provider"] }
 # mcp --http (ADR-016): the HTTP server and the JWT signature check (ring is already the TLS provider).
 hyper = { version = "1", features = ["server", "http1"] }
 hyper-util = { version = "0.1", features = ["tokio"] }

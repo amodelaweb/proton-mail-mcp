@@ -199,6 +199,12 @@ pub fn ring_provider() -> CryptoProvider {
     rustls::crypto::ring::default_provider()
 }
 
+/// Makes ring the process-wide default provider, for TLS clients that take the default (reqwest's HTTPS). Safe to
+/// call more than once: a provider already installed stays.
+pub fn install_default_provider() {
+    let _ = ring_provider().install_default();
+}
+
 /// The rustls client configuration for a connection to `host`, checking its certificate as `tls_mode_for` says.
 pub fn client_config_for(
     host: &str,
