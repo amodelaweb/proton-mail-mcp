@@ -23,31 +23,6 @@ env:
   CARGO_INCREMENTAL: "0"
 
 jobs:
-  commits:
-    # release-please builds versions and release notes from commit subjects; an unparseable one is lost.
-    # Same script as the local lefthook commit-msg hook.
-    name: Commit messages
-    if: github.event_name == 'pull_request'
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          fetch-depth: 0
-      - name: Validate Conventional Commits
-        env:
-          BASE: ${{ github.event.pull_request.base.sha }}
-          HEAD: ${{ github.event.pull_request.head.sha }}
-        run: |
-          status=0
-          for sha in $(git rev-list "$BASE..$HEAD"); do
-            git log -1 --format=%B "$sha" > "$RUNNER_TEMP/msg"
-            if ! ./scripts/check-commit-msg.sh "$RUNNER_TEMP/msg"; then
-              echo "::error::$(git log -1 --format='%h %s' "$sha")"
-              status=1
-            fi
-          done
-          exit $status
-
   deny:
     # Licenses, security advisories and dependency sources (deny.toml).
     name: Dependencies

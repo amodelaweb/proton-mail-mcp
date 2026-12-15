@@ -55,7 +55,8 @@ fix(imap): keep the label cache across reconnects
 feat(tools)!: rename the dryRun argument of file_emails
 ```
 
-The `commit-msg` hook and CI's **Commit messages** job run the same `scripts/check-commit-msg.sh`.
+PRs are **squash-merged**: the PR title becomes the commit on `main`, so the PR title must follow this format.
+CI's **PR title** check and the local `commit-msg` hook run the same `scripts/check-commit-msg.sh`.
 
 ## Releases
 
