@@ -165,6 +165,19 @@ jobs:
           path: dist
           merge-multiple: true
 
+      - name: 🔁 Keep files already published
+        # A re-run (workflow_dispatch) rebuilds every target, and builds are not byte-identical. Files the release
+        # already has stay as published, so the checksums in the formula, server.json and the MCP Registry keep
+        # matching what users download.
+        run: |
+          gh release view "$TAG" --json assets --jq '.assets[].name' > "$RUNNER_TEMP/published"
+          while read -r name; do
+            case "$name" in proton-mail-mcp.rb|server.json) continue ;; esac
+            if [ -f "dist/$name" ]; then
+              gh release download "$TAG" --pattern "$name" --dir dist --clobber
+            fi
+          done < "$RUNNER_TEMP/published"
+
       - name: 🍺 Formula and registry entry
         run: |
           base="${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/releases/download/${TAG}"
@@ -221,7 +234,8 @@ jobs:
           curl -fsSL "https://github.com/modelcontextprotocol/registry/releases/latest/download/mcp-publisher_linux_amd64.tar.gz" \
             | tar xz mcp-publisher
           ./mcp-publisher login github-oidc
-          cd dist && ../mcp-publisher publish
+          # A version is published once; a re-run leaves it as it is.
+          cd dist && ../mcp-publisher publish --skip-existing
 
       - name: 📋 Summary
         run: |
