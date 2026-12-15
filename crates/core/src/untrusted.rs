@@ -32,8 +32,9 @@ pub const UI_VIEW_VALUE: &str = "mail-app";
 pub const COPIED_DATAMARKS: usize = 3;
 
 // Keys whose string value (or list of strings) is third-party text, wherever they appear.
-const WRAPPED_KEYS: [&str; 13] = [
+const WRAPPED_KEYS: [&str; 14] = [
     "subject",
+    "fromName",
     "preview",
     "latestPreview",
     "snippet",

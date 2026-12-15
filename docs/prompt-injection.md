@@ -40,7 +40,7 @@ Fields are chosen by key, over the JSON of every tool result:
 |---|---|
 | Subjects, snippets | `subject`, `preview`, `latestPreview`, `snippet`, `summary`, `location` (calendar invites) |
 | Bodies (datamarked) | `text`, `html`, `markdown`, `cleanText`, `attachmentText` |
-| Names | `name` in an object that has an `address` or `addresses` (senders, recipients, participants, contacts), `from` when it is a string (events) |
+| Names | `name` in an object that has an `address` or `addresses` (senders, recipients, participants, contacts), `fromName`, `from` when it is a string (events) |
 | Attachments | `filename` |
 | Headers | every string under `headers` |
 | Extracted metadata | a link's `text` (its label, not datamarked), an entity's `value` |
