@@ -51,7 +51,7 @@ futures = "0.3"
 rmcp = { version = "3.13", default-features = false, features = ["server", "transport-io", "elicitation", "client", "transport-child-process"] }
 
 # Index and attachments (research/attachments-and-sqlite.md)
-rusqlite = { version = "0.41", features = ["bundled", "functions"] }
+rusqlite = { version = "0.44", features = ["bundled", "functions"] }
 pdf_oxide = "=0.3.78"
 zip = { version = "4", default-features = false, features = ["deflate"] }
 quick-xml = "0.38"
