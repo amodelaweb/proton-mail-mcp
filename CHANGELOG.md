@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.1.1](https://github.com/amodelaweb/proton-mail-mcp/compare/v1.1.0...v1.1.1) (2026-12-15)
+
+
+### 🐛 Bug Fixes
+
+* **release:** build tags whose Cargo.lock lags the version ([#17](https://github.com/amodelaweb/proton-mail-mcp/issues/17)) ([b3e1561](https://github.com/amodelaweb/proton-mail-mcp/commit/b3e15611a36a64d4e6a63c0437aa3e9839a70d9b))
+
 ## [1.1.0](https://github.com/amodelaweb/proton-mail-mcp/compare/v1.0.1...v1.1.0) (2026-12-15)
 
 
