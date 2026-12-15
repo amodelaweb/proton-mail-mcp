@@ -1,6 +1,6 @@
 <!--
-Commit subjects must be Conventional Commits: release-please reads them to pick the next version and build the
-CHANGELOG. See CONTRIBUTING.md.
+The PR title must be a Conventional Commit (e.g. `feat(index): ...`): PRs are squash-merged with the title as the
+commit subject, and release-please reads it to pick the next version and build the CHANGELOG. See CONTRIBUTING.md.
 -->
 
 ## Summary 📖

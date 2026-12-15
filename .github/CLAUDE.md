@@ -4,7 +4,8 @@ Notes for anyone, human or agent, editing the workflows. Contribution rules: [..
 
 | Workflow | Trigger | Guards |
 | --- | --- | --- |
-| `ci.yml` | push to main, PR, dispatch | The merge gate: commit messages, dependencies (`cargo deny`), workflow lint, fmt, clippy, tests on Linux and macOS, packaging, docs drift |
+| `pr-title.yml` | PR opened, edited, pushed | The PR title is a Conventional Commit (it becomes the squash commit) |
+| `ci.yml` | push to main, PR, dispatch | The merge gate: dependencies (`cargo deny`), workflow lint, fmt, clippy, tests on Linux and macOS, packaging, docs drift |
 | `nightly.yml` | 05:37 UTC, dispatch, PRs touching dependencies | New advisories, the Windows build, latest dependencies, links |
 | `release.yml` | push to main, dispatch with a tag | release-please PR → tag → build 5 targets → attach assets → Homebrew tap |
 
