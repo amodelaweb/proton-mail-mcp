@@ -22,7 +22,6 @@
   "packages": {
     ".": {
       "package-name": "proton-mail-mcp",
-      "release-as": "1.0.0",
       "extra-files": [
         { "type": "toml", "path": "Cargo.toml", "jsonpath": "$.workspace.package.version" }
       ]

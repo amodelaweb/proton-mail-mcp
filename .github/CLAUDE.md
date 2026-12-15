@@ -27,5 +27,3 @@ Notes for anyone, human or agent, editing the workflows. Contribution rules: [..
 - **The Homebrew tap needs `HOMEBREW_TAP_TOKEN`.** Without it the formula is only attached to the release.
 - **Never hand-edit a version**: no manual tag, CHANGELOG entry or manifest edit. Merging the standing
   `chore: release X.Y.Z` PR is the only way a version comes into existence.
-- **`release-as` in `release-please-config.json`** pins the first public version (1.0.0). Delete it after that
-  release, or every later release stays 1.0.0.
