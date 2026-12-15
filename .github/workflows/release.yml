@@ -5,7 +5,9 @@ name: Release
 # target and attaches the archives, .mcpb bundles, checksums, the Homebrew formula and server.json, adds install
 # instructions to the release notes, updates the tap and publishes server.json to the MCP Registry.
 #
-# Manual run (workflow_dispatch with a tag): rebuild and re-attach the assets of an existing release.
+# Manual run (workflow_dispatch with a tag): finish an existing release whose publish failed partway. Assets
+# already on the release are kept, not replaced by the rebuild: builds are not byte-reproducible, and the formula
+# and the MCP Registry entry (immutable per version) pin their sha256. Changed content needs a new version.
 #
 # Secrets:
 #   RELEASE_PLEASE_TOKEN  optional. A PR opened with GITHUB_TOKEN does not trigger CI; a fine-grained PAT
@@ -165,6 +167,13 @@ jobs:
           path: dist
           merge-multiple: true
 
+      - name: 📥 Keep assets already on the release
+        # Rebuilt bytes differ from the published ones; the formula, server.json and registry must hash the latter.
+        run: |
+          if [ "$(gh release view "$TAG" --json assets --jq '.assets | length')" -gt 0 ]; then
+            gh release download "$TAG" --dir dist --clobber
+          fi
+
       - name: 🍺 Formula and registry entry
         run: |
           base="${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/releases/download/${TAG}"
@@ -221,7 +230,8 @@ jobs:
           curl -fsSL "https://github.com/modelcontextprotocol/registry/releases/latest/download/mcp-publisher_linux_amd64.tar.gz" \
             | tar xz mcp-publisher
           ./mcp-publisher login github-oidc
-          cd dist && ../mcp-publisher publish
+          # --skip-existing passes only when the stored entry is identical (re-run of a published release).
+          cd dist && ../mcp-publisher publish --skip-existing
 
       - name: 📋 Summary
         run: |
