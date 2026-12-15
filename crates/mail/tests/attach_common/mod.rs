@@ -190,3 +190,40 @@ pub fn files_under(dir: &Path, suffix: &str) -> Vec<PathBuf> {
 pub fn read(path: impl AsRef<Path>) -> String {
     std::fs::read_to_string(path).unwrap()
 }
+
+/// Writes an executable script from a child process. If this process opened the file for writing, a child that
+/// another test forks at that moment would inherit the open file, and running the script would then fail on Linux
+/// with "Text file busy" (ETXTBSY).
+#[cfg(unix)]
+pub fn write_executable(path: &std::path::Path, contents: &str) {
+    use std::io::Write;
+    let mut child = std::process::Command::new("/bin/sh")
+        .args(["-c", "cat > \"$1\" && chmod 755 \"$1\"", "sh"])
+        .arg(path)
+        .stdin(std::process::Stdio::piped())
+        .spawn()
+        .expect("start sh");
+    child
+        .stdin
+        .take()
+        .expect("stdin")
+        .write_all(contents.as_bytes())
+        .expect("write script");
+    assert!(
+        child.wait().expect("wait sh").success(),
+        "writing {}",
+        path.display()
+    );
+}
+
+/// An OCR stand-in that prints the image's extension and its second argument, with shell builtins only.
+#[cfg(unix)]
+pub fn ocr_stub() -> (tempfile::TempDir, std::path::PathBuf) {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("ocr-stub.sh");
+    write_executable(
+        &path,
+        "#!/bin/sh\nprintf 'OCR TEXT ext=.%s out=%s\\n' \"${1##*.}\" \"$2\"\n",
+    );
+    (dir, path)
+}

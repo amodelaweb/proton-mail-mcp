@@ -225,6 +225,8 @@ fn base_command(home: &std::path::Path) -> Command {
 
 impl Server {
     async fn start(idp: Option<&Idp>, env: &[(&str, &str)]) -> Self {
+        // The test clients (reqwest directly and rmcp's HTTP transport) take the process-wide rustls provider.
+        pmb_core::tls::install_default_provider();
         let bridge = FakeBridge::start(FakeBridgeOptions {
             folders: vec![
                 ("INBOX".into(), FakeFolder::new(1, Vec::new())),
