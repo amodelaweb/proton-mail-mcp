@@ -2198,7 +2198,7 @@ name = "pmb-core"
 version = "1.0.0"
 dependencies = [
  "ammonia",
- "base64 0.22.1",
+ "base64 0.23.1",
  "chrono",
  "chrono-tz",
  "cpu-time",
@@ -2229,7 +2229,7 @@ dependencies = [
 name = "pmb-extract"
 version = "1.0.0"
 dependencies = [
- "base64 0.22.1",
+ "base64 0.23.1",
  "cpu-time",
  "flate2",
  "futures",
@@ -2267,7 +2267,7 @@ version = "1.0.0"
 dependencies = [
  "ammonia",
  "async-imap",
- "base64 0.22.1",
+ "base64 0.23.1",
  "chrono",
  "chrono-tz",
  "encoding_rs",
@@ -2324,7 +2324,7 @@ dependencies = [
 name = "pmb-tools"
 version = "1.0.0"
 dependencies = [
- "base64 0.22.1",
+ "base64 0.23.1",
  "chrono",
  "cpu-time",
  "futures",
@@ -2432,7 +2432,7 @@ name = "proton-mail-mcp"
 version = "1.0.0"
 dependencies = [
  "anyhow",
- "base64 0.22.1",
+ "base64 0.23.1",
  "bytes",
  "chrono",
  "http-body-util",
