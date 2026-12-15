@@ -1,46 +1,46 @@
-# proton-mail-mcp
+# 📬 proton-mail-mcp
 
 An MCP server that lets Claude (or any MCP client) read, search, organise and write your Proton Mail through
 [Proton Mail Bridge](https://proton.me/mail/bridge). You decide how far it may go: read-only, drafts only, or sending
 with your approval.
 
-- **One binary.** No Node.js, nothing else to install. Also a full CLI for scripts and cron.
-- **Local first.** It talks only to Bridge on your machine and keeps its search index on your disk.
-- **Two ways to connect:** locally (Claude Desktop, Claude Code) or remotely over HTTPS with OAuth (claude.ai, phone).
-- **Compatible** with [`proton-mail-bridge-client`](https://github.com/googlarz/proton-mail-bridge-client) 2.22.1:
+- 🦀 **One binary.** No Node.js, nothing else to install. Also a full CLI for scripts and cron.
+- 🏠 **Local first.** It talks only to Bridge on your machine and keeps its search index on your disk.
+- 🔌 **Two ways to connect:** locally (Claude Desktop, Claude Code) or remotely over HTTPS with OAuth (claude.ai, phone).
+- 🤝 **Compatible** with [`proton-mail-bridge-client`](https://github.com/googlarz/proton-mail-bridge-client) 2.22.1:
   same `PROTONMAIL_*` variables, data folder, commands and tool names.
 
-> Mail you read through Claude goes to the model provider, like any chat. Mail text is untrusted: it can try to steer
+> ⚠️ Mail you read through Claude goes to the model provider, like any chat. Mail text is untrusted: it can try to steer
 > the model. Start in `drafts` or `read-only` mode.
 
-## Origin and what's new
+## ✨ Origin and what's new
 
 A Rust rewrite of [googlarz/proton-mail-bridge-client](https://github.com/googlarz/proton-mail-bridge-client)
 (TypeScript, MIT). It keeps all 129 of the original's tools and adds:
 
 | Feature | What you get |
 |---|---|
-| Single binary | No Node.js runtime or native add-ons; one download per platform |
-| Faster index | Full rebuild of 20,000 messages in about 2 s instead of 30 s |
-| Thread graph and related mail | `get_thread_graph` (who replied to whom), `get_related_emails` (same topic across threads) |
-| Clean bodies | `get_email_content`: text without boilerplate, tracking or quoted history, with the links and buttons kept |
-| Per-email metadata | All headers, extracted entities (amounts, dates, order numbers), links and attachment details, searchable with `search_mail` |
-| Built-in OCR | Text from images and scanned PDFs, no external program needed (`PROTONMAIL_OCR`) |
-| Contact lists | Named groups and `send_to_contact_list`, with the same checks as `send_email` |
-| Filing | `get_filing_candidates` + `file_emails`: Claude decides labels and folders, the tool applies them in one batch |
-| Warm sessions | Cached labels and a connection pool: repeat reads in about 0.3 s |
-| Indexing during setup | The first full index runs in the background and resumes where it stopped |
-| Remote access | Streamable HTTP with OAuth 2.1; scopes decide each session's mode ([docs/remote-mcp.md](docs/remote-mcp.md)) |
+| 🦀 Single binary | No Node.js runtime or native add-ons; one download per platform |
+| ⚡ Faster index | Full rebuild of 20,000 messages in about 2 s instead of 30 s |
+| 🕸️ Thread graph and related mail | `get_thread_graph` (who replied to whom), `get_related_emails` (same topic across threads) |
+| 🧼 Clean bodies | `get_email_content`: text without boilerplate, tracking or quoted history, with the links and buttons kept |
+| 🏷️ Per-email metadata | All headers, extracted entities (amounts, dates, order numbers), links and attachment details, searchable with `search_mail` |
+| 👀 Built-in OCR | Text from images and scanned PDFs, no external program needed (`PROTONMAIL_OCR`) |
+| 👥 Contact lists | Named groups and `send_to_contact_list`, with the same checks as `send_email` |
+| 🗂️ Filing | `get_filing_candidates` + `file_emails`: Claude decides labels and folders, the tool applies them in one batch |
+| 🔥 Warm sessions | Cached labels and a connection pool: repeat reads in about 0.3 s |
+| 🚀 Indexing during setup | The first full index runs in the background and resumes where it stopped |
+| 🌍 Remote access | Streamable HTTP with OAuth 2.1; scopes decide each session's mode ([docs/remote-mcp.md](docs/remote-mcp.md)) |
 
-**Status:** local use (stdio) is covered by 1,890+ tests and checked read-only against a real Bridge. Remote access
+🧪 **Status:** local use (stdio) is covered by 1,890+ tests and checked read-only against a real Bridge. Remote access
 over OAuth is **experimental**: tested against fake identity providers, not yet against a live Authentik or Claude
 connector.
 
 Not affiliated with or endorsed by Proton AG. Proton and Proton Mail are trademarks of Proton AG.
 
-## Install (2 minutes)
+## 📦 Install (2 minutes)
 
-### Before you start: Proton Mail Bridge is required
+### 🌉 Before you start: Proton Mail Bridge is required
 
 Proton Mail is end-to-end encrypted, so no outside program can read it directly. **Proton Mail Bridge** is Proton's
 own app that runs on your computer (or server), signs in to your account, decrypts your mail locally and offers it
@@ -55,7 +55,7 @@ on your machine, never by a third party.
 
 Then install this server, picking one:
 
-### A. Claude Desktop, no terminal
+### 🖱️ A. Claude Desktop, no terminal
 
 1. Download the bundle for your computer:
    [Mac (Apple silicon)](https://github.com/amodelaweb/proton-mail-mcp/releases/latest/download/proton-mail-mcp-darwin-arm64.mcpb) ·
@@ -66,14 +66,14 @@ Then install this server, picking one:
 2. Double-click it. Claude Desktop opens and asks for your Proton address and the Bridge password.
 3. Ask Claude: *"run the Proton Mail doctor"*.
 
-### B. Homebrew (macOS, Linux)
+### 🍺 B. Homebrew (macOS, Linux)
 
 ```bash
 brew install amodelaweb/tap/proton-mail-mcp
 proton-mail-mcp setup-claude-desktop    # quit Claude Desktop first; reopen it after
 ```
 
-### C. Download the binary
+### ⬇️ C. Download the binary
 
 1. From the [latest release](https://github.com/amodelaweb/proton-mail-mcp/releases/latest), download `proton-mail-mcp-<version>-<your platform>.tar.gz`
    (`.zip` on Windows) and unpack it.
@@ -82,9 +82,9 @@ proton-mail-mcp setup-claude-desktop    # quit Claude Desktop first; reopen it a
 
 Setup checks Bridge, registers the server with Claude Desktop in `drafts` mode (it can read and draft, not send), and
 starts indexing your mailbox. You can close it at any time: the server continues where it stopped, and Claude can
-work meanwhile. Other clients (Claude Code, claude.ai): see [Connect](#connect).
+work meanwhile. Other clients (Claude Code, claude.ai): see [Connect](#-connect).
 
-## Connect
+## 🔌 Connect
 
 | Client | How |
 |---|---|
@@ -113,7 +113,7 @@ Each credential can be given as `<NAME>`, `<NAME>_COMMAND` (a command that print
 binary's full path if the client does not see your shell's `PATH`. Coming from the npm version? Run
 `setup-claude-desktop` again: it points the existing entry at this binary and keeps your settings.
 
-## What Claude can do
+## 🤖 What Claude can do
 
 141 tools. The main groups:
 
@@ -131,7 +131,7 @@ binary's full path if the client does not see your shell's `PATH`. Coming from t
 Every tool is also a command: `proton-mail-mcp tool <name> --args '{...}'`. Full list:
 [docs/cli.md](docs/cli.md).
 
-## Safety
+## 🛡️ Safety
 
 One switch, `PROTONMAIL_MODE`:
 
@@ -151,7 +151,7 @@ Other settings can only make a mode stricter. The useful ones:
 
 `setup-claude-desktop` writes `drafts` for a new install. To send, set `PROTONMAIL_MODE=assisted` or `full`.
 
-## Indexing
+## 🔎 Indexing
 
 Search tools read a local SQLite index. The first full index runs in the background after setup and resumes if
 stopped. Tools say when results may be incomplete.
@@ -163,7 +163,7 @@ proton-mail-mcp sync --full --until-complete  # index everything now, from a ter
 
 After that the server keeps the index fresh (IDLE on the inbox, a sync every 5 minutes).
 
-## CLI
+## 💻 CLI
 
 ```bash
 proton-mail-mcp digest                                    # morning summary
@@ -174,7 +174,7 @@ echo "Deploy done" | proton-mail-mcp send --to you@example.com --subject "Deploy
 `--json` on every command, `<command> --help` for usage. Exit codes: `0` ok, `1` failed, `2` usage error.
 Reference: [docs/cli.md](docs/cli.md).
 
-## More install options
+## 🧰 More install options
 
 | Way | |
 |---|---|
@@ -208,7 +208,7 @@ The container must reach Bridge. If you reach it by a name other than `127.0.0.1
 
 One binary, `proton-mail-mcp`: the CLI, with `proton-mail-mcp mcp` as the stdio server.
 
-## Configuration reference
+## ⚙️ Configuration reference
 
 Data lives in `PROTONMAIL_DATA_DIR` (default `~/.proton-mail-bridge-client`, created `0700`), in the same layout as
 the npm version. True/false values accept `true/1/yes/on` and `false/0/no/off`; anything else stops the start with an
@@ -293,6 +293,6 @@ DEBUG='false'                         # debug logging
 
 </details>
 
-## License
+## 📄 License
 
 MIT. Built-in OCR models: CC BY-SA 4.0, see [NOTICE](NOTICE). Maintainers: [docs/packaging.md](docs/packaging.md).
