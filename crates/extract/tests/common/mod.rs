@@ -409,10 +409,33 @@ pub fn build_scan_pdf(
 /// A shell script in its own temporary directory; the directory lives as long as the returned guard.
 #[cfg(unix)]
 pub fn script(body: &str, name: &str) -> (tempfile::TempDir, std::path::PathBuf) {
-    use std::os::unix::fs::PermissionsExt;
     let dir = tempfile::tempdir().expect("tempdir");
     let file = dir.path().join(name);
-    std::fs::write(&file, format!("#!/bin/sh\n{body}\n")).expect("write script");
-    std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+    write_executable(&file, &format!("#!/bin/sh\n{body}\n"));
     (dir, file)
+}
+
+/// Writes an executable script from a child process. If this process opened the file for writing, a child that
+/// another test forks at that moment would inherit the open file, and running the script would then fail on Linux
+/// with "Text file busy" (ETXTBSY).
+#[cfg(unix)]
+pub fn write_executable(path: &std::path::Path, contents: &str) {
+    use std::io::Write;
+    let mut child = std::process::Command::new("/bin/sh")
+        .args(["-c", "cat > \"$1\" && chmod 755 \"$1\"", "sh"])
+        .arg(path)
+        .stdin(std::process::Stdio::piped())
+        .spawn()
+        .expect("start sh");
+    child
+        .stdin
+        .take()
+        .expect("stdin")
+        .write_all(contents.as_bytes())
+        .expect("write script");
+    assert!(
+        child.wait().expect("wait sh").success(),
+        "writing {}",
+        path.display()
+    );
 }

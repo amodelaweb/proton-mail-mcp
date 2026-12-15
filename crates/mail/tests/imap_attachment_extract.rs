@@ -196,21 +196,6 @@ async fn without_protonmail_ocr_command_an_image_only_pdf_fails_exactly_as_befor
     assert!(error.message.contains("no text layer"), "{}", error.message);
 }
 
-/// Prints the file's extension and the second argument, with shell builtins only.
-#[cfg(unix)]
-fn ocr_stub() -> (tempfile::TempDir, std::path::PathBuf) {
-    use std::os::unix::fs::PermissionsExt;
-    let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("ocr-stub.sh");
-    std::fs::write(
-        &path,
-        "#!/bin/sh\nprintf 'OCR TEXT ext=.%s out=%s\\n' \"${1##*.}\" \"$2\"\n",
-    )
-    .unwrap();
-    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
-    (dir, path)
-}
-
 /// The OCR stand-in is a shell script, so this runs on Unix only.
 #[cfg(not(unix))]
 async fn with_protonmail_ocr_command_an_image_only_pdf_is_read_by_the_ocr_program() {}
