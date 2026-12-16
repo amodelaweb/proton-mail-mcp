@@ -15,6 +15,7 @@ use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use pmb_core::js::{iso_from_millis, now_millis};
 use pmb_core::mail_security::SecurityLevel;
 use pmb_core::types::EmailSummary;
+use pmb_core::untrusted::Marker;
 use pmb_services::mail_watch::WATCH_FILTERS;
 use serde_json::{Map, Value, json};
 
@@ -358,6 +359,19 @@ async fn occurrence(
         }
         data["codes"] = json!(codes);
         data["links"] = json!(links);
+    }
+    // ADR-020: events/poll and events/stream do not pass the tool layer, so the mail text is marked here. The sender
+    // address and the link targets stay usable as they are.
+    if ctx.config.runtime.untrusted_marking {
+        let mut marker = Marker::new(&ctx.untrusted);
+        for key in ["subject", "fromName"] {
+            if let Some(Value::String(text)) = data.get_mut(key) {
+                marker.wrap_text(text, false, true);
+            }
+        }
+        if let Some(links) = data.get_mut("links") {
+            marker.mark_value(links);
+        }
     }
     Ok(Some(json!({
         "eventId": id,

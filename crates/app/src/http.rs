@@ -24,6 +24,7 @@ use pmb_core::logger::logger;
 use pmb_core::mail_security::MailTaint;
 use pmb_core::runtime_policy::StepUp;
 use pmb_core::types::{HttpServerConfig, OAuthScopes, ProtonMailConfig, SafetyMode};
+use pmb_core::untrusted::UntrustedSession;
 use pmb_tools::Dispatcher;
 use pmb_tools::context::ToolContext;
 use pmb_tools::delegation::Delegation;
@@ -72,10 +73,11 @@ struct Opening {
 }
 
 /// What the 2026-07-28 requests of one principal (the token's subject) share, whatever their token's mode (ADR-023):
-/// the taint, the delegation and the pending approval questions, plus the tool context of each mode so its caches
+/// the taint, the untrusted-marking state (ADR-020), the delegation and the pending approval questions, plus the tool context of each mode so its caches
 /// outlive a request. Forgotten when the principal makes no request for as long as an idle session lives.
 struct Principal {
     taint: Arc<MailTaint>,
+    untrusted: Arc<UntrustedSession>,
     delegation: Arc<Delegation>,
     approvals: Arc<PendingApprovals>,
     contexts: BTreeMap<Option<SafetyMode>, Arc<ToolContext>>,
@@ -92,7 +94,7 @@ impl Principals {
         &self,
         subject: &str,
         mode: Option<SafetyMode>,
-        build: impl FnOnce(Arc<MailTaint>, Arc<Delegation>) -> ToolContext,
+        build: impl FnOnce(Arc<MailTaint>, Arc<UntrustedSession>, Arc<Delegation>) -> ToolContext,
     ) -> (Arc<ToolContext>, Arc<PendingApprovals>) {
         let now = Instant::now();
         let mut principals = self.0.lock().unwrap_or_else(PoisonError::into_inner);
@@ -103,20 +105,22 @@ impl Principals {
             .entry(subject.to_owned())
             .or_insert_with(|| Principal {
                 taint: Arc::default(),
+                untrusted: Arc::default(),
                 delegation: Arc::default(),
                 approvals: Arc::default(),
                 contexts: BTreeMap::new(),
                 used: now,
             });
         principal.used = now;
-        let (taint, delegation) = (
+        let (taint, untrusted, delegation) = (
             Arc::clone(&principal.taint),
+            Arc::clone(&principal.untrusted),
             Arc::clone(&principal.delegation),
         );
         let context = principal
             .contexts
             .entry(mode)
-            .or_insert_with(|| Arc::new(build(taint, delegation)));
+            .or_insert_with(|| Arc::new(build(taint, untrusted, delegation)));
         (Arc::clone(context), Arc::clone(&principal.approvals))
     }
 }
@@ -755,7 +759,9 @@ fn session_server(
         principals.context(
             subject,
             grant.as_ref().map(|grant| grant.mode),
-            |taint, delegation| ToolContext::sharing(config, accounts, taint, delegation),
+            |taint, untrusted, delegation| {
+                ToolContext::sharing(config, accounts, taint, untrusted, delegation)
+            },
         )
     } else {
         (Arc::new(ToolContext::new(config, accounts)), Arc::default())
@@ -787,6 +793,10 @@ pub struct SessionLayer {
 }
 
 impl ToolDispatcher for SessionLayer {
+    fn untrusted_marking(&self) -> bool {
+        self.inner.untrusted_marking()
+    }
+
     async fn call(
         &self,
         name: &str,

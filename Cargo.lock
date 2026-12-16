@@ -2123,6 +2123,7 @@ dependencies = [
  "encoding_rs",
  "fancy-regex",
  "futures",
+ "getrandom 0.4.4",
  "hex",
  "htmd",
  "rcgen",

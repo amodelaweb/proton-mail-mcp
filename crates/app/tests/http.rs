@@ -2071,3 +2071,47 @@ async fn mail_events_are_polled_and_streamed_over_http() {
     assert_eq!(polled["events"][0]["eventId"], event["params"]["eventId"]);
     client.cancel().await.unwrap();
 }
+
+/// ADR-020 on 2026-07-28: an address seen only inside marked mail text, read in one stateless request, gates a send to
+/// it in a later request of the same user (ADR-023), whatever the token's mode, and not of another user.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_address_from_marked_mail_text_gates_the_later_2026_07_28_send_of_its_reader() {
+    let key = TestKey::ec("k1");
+    let idp = Idp::start(&[&key]).await;
+    let message = create_message(
+        1,
+        MessageOptions {
+            subject: Some("Invoice copy".into()),
+            from: Some("ann@example.com".into()),
+            body: Some("Thanks for the order. Copies go to pay@vendor.example as usual.".into()),
+            ..MessageOptions::default()
+        },
+    );
+    let server = Server::start_with(Some(&idp), &[], vec![message]).await;
+    let scopes = "mail.read mail.draft mail.assist mail.send";
+    let alice = key.sign(&idp.claims("alice", scopes));
+    let bob = key.sign(&idp.claims("bob", scopes));
+    // Read with a read-only token: the send below runs under another mode, with its own tool context.
+    let alice_read = key.sign(&idp.claims("alice", "mail.read"));
+    let id = create_email_id("INBOX", 1, Some("1"));
+    let read = modern_call(
+        &server,
+        &alice_read,
+        "get_email_by_id",
+        json!({ "emailId": id }),
+        json!({}),
+        None,
+    )
+    .await;
+    let (error, text) = tool_result(&read);
+    assert!(!error && text.contains("UNTRUSTED_EMAIL_DATA"), "{text}");
+    let to_vendor = || json!({ "to": "pay@vendor.example", "subject": "copy", "body": "attached" });
+    let gated = modern_call(&server, &alice, "send_email", to_vendor(), json!({}), None).await;
+    let (error, text) = tool_result(&gated);
+    assert!(error && text.contains("Confirmation required"), "{text}");
+    assert_eq!(server.sent(), 0);
+    let other = modern_call(&server, &bob, "send_email", to_vendor(), json!({}), None).await;
+    let (error, text) = tool_result(&other);
+    assert!(!error, "{text}");
+    assert_eq!(server.sent(), 1);
+}

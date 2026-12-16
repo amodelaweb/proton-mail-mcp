@@ -31,5 +31,6 @@ Goal: one Rust binary with feature parity with `proton-mail-bridge-client` 2.22.
 | Contact lists and sending to them through the send gates | 013 | `crates/services/src/contact_lists.rs`, `crates/tools/src/contact_lists.rs` | 6 list tools incl. `send_to_contact_list` |
 | AI-decided filing: dry-run by default, approval, one undo | 014 | `crates/tools/src/filing.rs` | `get_filing_candidates`, `file_emails` |
 | Warm Bridge sessions, persisted change-invalidated label cache, label lookup pool | 015 | `crates/mail/src/simple_imap/labels.rs` | — |
+| Mail text marked as untrusted (per-call boundaries, datamarks), markers stripped from arguments, copy/recipient gate, LLMail-Inject detection corpus; `PROTONMAIL_UNTRUSTED_MARKING=false` turns marking off | 020 | `pmb_core::untrusted`, `crates/tools/src/dispatch.rs`, `crates/core/tests/fixtures/injection` | — |
 
 Extension tools are defined in `crates/tools/src/tools_ext/*.json`, listed after the reference's 129, and reachable from the CLI through `proton-mail-mcp tool <name>`.

@@ -10,6 +10,7 @@ use pmb_core::helpers::{split_account_prefix, with_account_prefix};
 use pmb_core::js::{iso_string, now_millis};
 use pmb_core::mail_security::MailTaint;
 use pmb_core::types::{DeliveryQueueKind, DraftRecord, ProtonMailConfig, SendEmailInput};
+use pmb_core::untrusted::UntrustedSession;
 use pmb_services::analytics::AnalyticsService;
 use pmb_services::reply_reminder::ReplyReminderRecord;
 use serde_json::{Map, Value, json};
@@ -33,9 +34,11 @@ pub struct ToolContext {
     pub config: ProtonMailConfig,
     pub accounts: Arc<AccountManager>,
     pub analytics: AnalyticsService,
-    /// What was read in this session: a high-risk message gates the tools that reach outside. Shared by every
-    /// context of one principal (ADR-023).
+    /// What was read in this session: a high-risk message gates the tools that reach outside. Shared, like the
+    /// untrusted-marking state and delegation, by every context of one principal (ADR-023).
     pub taint: Arc<MailTaint>,
+    /// The boundary ids this session issued and the addresses seen inside marked mail text (ADR-020).
+    pub untrusted: Arc<UntrustedSession>,
     pub delegation: Arc<Delegation>,
     /// The semantic-search service of each account index (PROTONMAIL_EMBEDDINGS_URL).
     pub embeddings: EmbeddingRegistry,
@@ -51,15 +54,22 @@ impl std::fmt::Debug for ToolContext {
 
 impl ToolContext {
     pub fn new(config: ProtonMailConfig, accounts: Arc<AccountManager>) -> Self {
-        Self::sharing(config, accounts, Arc::default(), Arc::default())
+        Self::sharing(
+            config,
+            accounts,
+            Arc::default(),
+            Arc::default(),
+            Arc::default(),
+        )
     }
 
-    /// A context whose taint and delegation are those of other contexts: one principal's requests under different
+    /// A context whose taint, untrusted-marking state and delegation are those of other contexts: one principal's requests under different
     /// policies (ADR-023).
     pub fn sharing(
         config: ProtonMailConfig,
         accounts: Arc<AccountManager>,
         taint: Arc<MailTaint>,
+        untrusted: Arc<UntrustedSession>,
         delegation: Arc<Delegation>,
     ) -> Self {
         Self {
@@ -68,6 +78,7 @@ impl ToolContext {
             accounts,
             analytics: AnalyticsService,
             taint,
+            untrusted,
             embeddings: EmbeddingRegistry::default(),
         }
     }

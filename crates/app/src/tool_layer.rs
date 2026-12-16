@@ -240,6 +240,10 @@ async fn events_request(
 }
 
 impl ToolDispatcher for ToolLayer {
+    fn untrusted_marking(&self) -> bool {
+        self.dispatcher.context().config.runtime.untrusted_marking
+    }
+
     async fn call(
         &self,
         name: &str,

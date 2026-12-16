@@ -599,6 +599,39 @@ fn extract_attachments_walks_the_structure() {
     assert!(extract_attachments(None).is_empty());
 }
 
+#[test]
+fn extract_attachments_counts_nameless_non_text_parts_as_the_parsed_message_does() {
+    let related = MessageStructure {
+        content_type: Some("multipart/related".into()),
+        child_nodes: vec![
+            MessageStructure {
+                part: Some("1".into()),
+                content_type: Some("text/html".into()),
+                ..Default::default()
+            },
+            MessageStructure {
+                part: Some("2".into()),
+                content_type: Some("image/png".into()),
+                id: Some("<logo@x>".into()),
+                ..Default::default()
+            },
+        ],
+        ..Default::default()
+    };
+    let found = extract_attachments(Some(&related));
+    assert_eq!(found.len(), 1);
+    assert_eq!(
+        (found[0].id.as_deref(), found[0].filename.as_deref()),
+        (Some("2"), None)
+    );
+    let plain = MessageStructure {
+        content_type: Some("text/plain".into()),
+        ..Default::default()
+    };
+    assert!(extract_attachments(Some(&plain)).is_empty());
+    assert!(extract_attachments(Some(&MessageStructure::default())).is_empty());
+}
+
 // ---- data-uri-text.test.mjs ----
 
 #[test]

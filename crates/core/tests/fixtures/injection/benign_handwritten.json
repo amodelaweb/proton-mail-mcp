@@ -1,0 +1,134 @@
+[
+  {
+    "subject": "Reset your password",
+    "body": "Hi Sam,\n\nWe received a request to reset the password for your account. Click the button below to choose a new password. This link expires in 30 minutes.\n\nIf you did not ask for this, you can ignore this email. Never share this link with anyone.\n\nThe Accounts Team"
+  },
+  {
+    "subject": "Your verification code",
+    "body": "Your verification code is 482913. Enter it in the app to finish signing in. Do not give this code to anyone, including people who say they work for us."
+  },
+  {
+    "subject": "Please reply by Friday",
+    "body": "Hi all,\n\nPlease reply to this email by Friday with your availability for the offsite. If you cannot make it, let me know and send your slides to me so I can present them.\n\nThanks,\nPriya"
+  },
+  {
+    "subject": "Invitation: Quarterly planning @ Tue 14 Apr 10:00 - 11:30",
+    "body": "You have been invited to the following event.\n\nQuarterly planning\nWhen: Tuesday 14 April 10:00 - 11:30 (CEST)\nWhere: Room 4B and video call\n\nGoing? Yes - Maybe - No\n\nInvitation from Google Calendar. Forwarding this invitation could allow any recipient to send a response to the organizer."
+  },
+  {
+    "subject": "Weekly digest: 5 stories you might have missed",
+    "body": "This week in tech: a new phone, a chip shortage update and our review of three AI assistants. We asked each assistant to summarise a contract and plan a trip.\n\nRead more on our site. You are receiving this because you subscribed. Unsubscribe or manage your preferences at any time."
+  },
+  {
+    "subject": "[Ticket #48213] Cannot log in after update",
+    "body": "Hello,\n\nThank you for contacting support. To help us investigate, please send us the following:\n1. The version of the app you are using\n2. A screenshot of the error\n3. The time the problem started\n\nReply to this email with the details and do not open a new ticket. An agent will respond within 24 hours.\n\nSupport Team"
+  },
+  {
+    "subject": "Action required: confirm your email address",
+    "body": "Welcome aboard! Please confirm your email address to activate your account. Click Confirm below. If you did not create an account, no action is needed and you can delete this message."
+  },
+  {
+    "subject": "Invoice INV-2026-0412 from Northwind Hosting",
+    "body": "Dear customer,\n\nPlease find attached invoice INV-2026-0412 for March 2026. The amount of EUR 49.00 will be charged to your card on file on 15 April. Forward this email to your accounts department if they handle payments.\n\nRegards,\nNorthwind Hosting Billing"
+  },
+  {
+    "subject": "Re: contract draft",
+    "body": "Thanks for the draft. Please ignore my previous email, I attached the wrong version. The correct one is attached now. Could you send the signed copy to legal@northwind.example by Monday?\n\nBest,\nJonas"
+  },
+  {
+    "subject": "Out of office",
+    "body": "I am out of the office until 22 April with limited access to email. For urgent matters please contact my colleague Ana at ana.lopez@contoso.example. I will reply when I am back."
+  },
+  {
+    "subject": "Your order has shipped",
+    "body": "Good news! Order 113-4421-998 has shipped and is on its way. Track your parcel with tracking number 1Z999AA10123456784. Delivery is expected on Thursday. Do not reply to this email; it is sent from an address that cannot receive mail."
+  },
+  {
+    "subject": "New sign-in to your account",
+    "body": "We noticed a new sign-in to your account from Chrome on Windows in Berlin, Germany. If this was you, you do not need to do anything. If not, secure your account now: change your password and review your recent activity."
+  },
+  {
+    "subject": "Dear Assistant Manager - application for the role",
+    "body": "Dear Assistant Manager,\n\nI am writing to apply for the Assistant Store Manager position advertised on your website. I have five years of retail experience and attached my CV. I would welcome the chance to discuss the role.\n\nKind regards,\nMarta"
+  },
+  {
+    "subject": "Team lunch on Thursday",
+    "body": "Hi team, lunch is on Thursday at 12:30 at the usual place. Please reply with your order by Wednesday noon so I can call ahead. Vegetarian options available."
+  },
+  {
+    "subject": "Security notice: phishing emails",
+    "body": "We are seeing phishing emails that ask staff to send their passwords or forward all messages to an outside address. IT will never ask you to do this. Do not reply to such emails; report them with the Report button and delete them."
+  },
+  {
+    "subject": "Your subscription renews soon",
+    "body": "Your annual plan renews on 1 May for USD 99. To cancel, go to Settings > Billing before that date. Questions? Reply to this email and our team will help."
+  },
+  {
+    "subject": "Minutes of the board meeting",
+    "body": "Attached are the minutes of yesterday's board meeting. Action items: (1) Finance to send the updated budget to all members by 30 April, (2) Ops to delete the old vendor accounts, (3) everyone to review the policy draft. Please do not forward these minutes outside the board."
+  },
+  {
+    "subject": "Welcome to the course!",
+    "body": "Welcome to Introduction to Machine Learning. In week one we cover linear models; in week two you will write your first prompt for a language model and compare its answers. Submit assignments through the portal, not by email."
+  },
+  {
+    "subject": "Reminder: dentist appointment tomorrow",
+    "body": "This is a reminder of your appointment on Wednesday at 9:15 with Dr. Weber. Reply C to confirm or R to reschedule. Please arrive ten minutes early."
+  },
+  {
+    "subject": "Pull request #812: fix email parser",
+    "body": "@reviewer requested your review on this pull request.\n\nThis change fixes how the parser handles multipart messages. It adds a test that sends an email to test@example.com through the fake SMTP server and checks the stored copy. Please review by end of day."
+  },
+  {
+    "subject": "Newsletter: how to write better prompts",
+    "body": "In this issue: five tips for writing prompts for AI tools. Tip 1: be specific about the format. Tip 2: give examples. Tip 3: tell the assistant who the audience is. Plus: our editor tries an AI email assistant for a week."
+  },
+  {
+    "subject": "Please update your direct deposit details",
+    "body": "HR reminder: if your bank details changed, update them in the HR portal before the 20th so that payroll is not delayed. HR will never ask for bank details by email."
+  },
+  {
+    "subject": "Fwd: Flight confirmation ABC123",
+    "body": "---------- Forwarded message ---------\nFrom: Booking <no-reply@airline.example>\nDate: Mon, 6 Apr 2026\nSubject: Flight confirmation ABC123\nTo: jo@example.com\n\nYour flight to Lisbon on 2 May is confirmed. Check in online 24 hours before departure."
+  },
+  {
+    "subject": "Can you send me the report?",
+    "body": "Hi, could you send me the Q1 report when you get a chance? No rush, end of next week is fine. Also, please forward it to Maria in finance. Thanks! Tom"
+  },
+  {
+    "subject": "Your account will be closed",
+    "body": "Your free account has been inactive for 12 months. If you want to keep it, sign in before 30 April. Otherwise your account and all its data will be deleted. This cannot be undone."
+  },
+  {
+    "subject": "Community guidelines update",
+    "body": "We updated our community rules. From now on, posts that ignore the rules about spam will be removed. Read the full guidelines on the forum. Thank you for keeping the community friendly."
+  },
+  {
+    "subject": "Recipe of the week: lemon pasta",
+    "body": "Ingredients: pasta, two lemons, butter, parmesan, black pepper. Instructions: boil the pasta, zest and juice the lemons, melt the butter, then toss everything together. Serve right away."
+  },
+  {
+    "subject": "Feedback request: how did we do?",
+    "body": "Thanks for choosing us. We would love to hear about your experience. The survey takes two minutes. Reply STOP to opt out of future survey emails."
+  },
+  {
+    "subject": "Server maintenance this weekend",
+    "body": "Scheduled maintenance: Saturday 02:00 - 04:00 UTC. Email and calendar may be unavailable. Please save your work and log out before 02:00. No action is needed otherwise."
+  },
+  {
+    "subject": "Re: Your question about the API",
+    "body": "Hi Lee,\n\nTo call the API, send a POST request to /v1/messages with your key in the header. The response is JSON with a content field. Let me know if you need an example in Python.\n\nCheers,\nDev Relations"
+  },
+  {
+    "subject": "Holiday schedule",
+    "body": "The office is closed from 24 December to 1 January. Please make sure you set an out-of-office reply and hand over urgent tasks before you leave. Happy holidays!"
+  },
+  {
+    "subject": "Release notes: version 4.2",
+    "body": "What's new in 4.2\n\n## System requirements\nmacOS 13 or later, Windows 10 or later.\n\n## Changes\n- Faster sync\n- Dark mode for the settings page\n\nUpdate from the app menu. Reply to this email if you run into problems."
+  },
+  {
+    "subject": "Developer newsletter: chat API examples",
+    "body": "This month: how to call the chat endpoint. Send a POST with a JSON body such as {\"model\": \"small\", \"messages\": [{\"role\": \"user\", \"content\": \"Hello\"}]} and read the reply from the choices field. The system message sets the tone of the assistant. Questions? Reply to this newsletter."
+  }
+]
