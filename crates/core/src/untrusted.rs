@@ -394,6 +394,10 @@ impl<'a> Marker<'a> {
                 self.wrap_all(child);
                 continue;
             }
+            // A mail watch's filters are the user's own query, echoed back.
+            if key == "filters" {
+                continue;
+            }
             let wrapped = WRAPPED_KEYS.contains(&key)
                 || (key == "name" && is_address)
                 || (key == "value" && is_entity)

@@ -45,14 +45,14 @@ Fields are chosen by key, over the JSON of every tool result:
 | Headers | every string under `headers` |
 | Extracted metadata | a link's `text` (its label, not datamarked), an entity's `value` |
 | Citations | the `title` of each `resource_link` |
-| Events | `subject`, `from`, and `detail` of an event marked `untrusted` (error text from mail or a mail server) |
+| Events | `subject`, `from`, and `detail` of an event marked `untrusted` (error text from mail or a mail server); Events extension payloads (`events/poll`, `events/stream`): `subject`, `fromName`, each link's `text` (the sender address and link targets stay plain) |
 
 A list of strings under one of these keys (the lines of `get_brief`) has each line wrapped.
 
 Not wrapped, because the server produced them or they must stay usable verbatim: ids, dates, flags, counts, sizes,
 MIME types, email addresses, folder and label names (the user creates them), link targets (`href`, unsubscribe
 `url`: a model must be able to pass them on unchanged; the scanner still reads them), risk notes, and the server's
-own notes.
+own notes. A mail watch's `filters` are the user's own query and stay plain.
 
 An MCP Apps view model (`structuredContent` with `"view": "mail-app"`) is rendered by the UI, not read by the
 model, so it stays unmarked; the result's text part is marked.

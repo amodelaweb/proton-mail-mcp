@@ -537,3 +537,32 @@ async fn events_are_marked_in_the_tool_and_the_resource() {
         "{text}"
     );
 }
+
+#[tokio::test]
+async fn mail_watch_results_are_marked_and_their_filters_are_not() {
+    let rig = start(true).await;
+    let _ = ids_of(&rig).await;
+    let waited = rig
+        .call(
+            "wait_for_mail_match",
+            json!({ "from": "alice@example.com", "since": "2026-03-01T00:00:00Z", "timeoutSeconds": 1 }),
+        )
+        .await;
+    assert!(!waited.error, "{}", waited.text);
+    assert_eq!(waited.json["matched"], true, "{}", waited.text);
+    check_marked("wait_for_mail_match", &waited.raw);
+    assert!(waited.json["text"].as_str().unwrap().contains(DATAMARK));
+
+    let created = rig
+        .call(
+            "create_mail_watch",
+            json!({ "name": "w", "subject": "CNRYsubj", "from": "alice@example.com" }),
+        )
+        .await;
+    assert!(!created.error, "{}", created.text);
+    let listed = rig.call("list_mail_watches", json!({})).await;
+    assert!(!listed.error, "{}", listed.text);
+    let filters = &listed.json["watches"][0]["filters"];
+    assert_eq!(filters["subject"], "CNRYsubj", "{}", listed.text);
+    assert_eq!(filters["from"], "alice@example.com");
+}
