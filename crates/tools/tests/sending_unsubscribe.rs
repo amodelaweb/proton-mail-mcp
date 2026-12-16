@@ -22,6 +22,7 @@ fn with_headers(headers: Value) -> EmailDetail {
         text: None,
         html: None,
         headers: headers.as_object().unwrap().clone(),
+        labels_complete: None,
     }
 }
 

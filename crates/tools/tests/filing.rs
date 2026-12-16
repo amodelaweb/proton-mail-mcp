@@ -229,6 +229,32 @@ async fn unfiled_only_leaves_out_mail_that_already_carries_a_label() {
     assert_eq!(got, vec!["Weekly deals", "Your receipt"]);
 }
 
+/// A label folder Bridge is slow to open is not waited for: the candidates come back within the read budget, and the
+/// ones it may hold say their labels are incomplete instead of passing for unlabelled.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_slow_label_folder_marks_the_candidates_labels_incomplete() {
+    let rig = rig().await;
+    rig.bridges[0].delay_next("EXAMINE \"LABELS/OLD\"", 4000);
+    let started = std::time::Instant::now();
+    let unfiled = ok(
+        &rig,
+        "get_filing_candidates",
+        json!({ "unfiledOnly": true }),
+    )
+    .await;
+    assert!(
+        started.elapsed() < Duration::from_millis(3000),
+        "{:?}",
+        started.elapsed()
+    );
+    let emails = unfiled["emails"].as_array().unwrap();
+    assert_eq!(emails.len(), 3, "{unfiled}");
+    assert!(
+        emails.iter().all(|e| e["labelsComplete"] == false),
+        "{unfiled}"
+    );
+}
+
 #[tokio::test]
 async fn the_dry_run_says_exactly_what_would_change_and_changes_nothing() {
     let rig = rig().await;

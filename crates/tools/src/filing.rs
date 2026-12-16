@@ -16,7 +16,7 @@ use pmb_core::logger::logger;
 use pmb_core::mail_security::{AssessInput, SecurityLevel, assess_mail, is_trash_folder};
 use pmb_core::runtime_policy::{ensure_email_action_allowed, ensure_mailbox_write_allowed};
 use pmb_core::types::{EmailAction, EmailSummary, FolderInfo, SearchEmailsInput};
-use pmb_mail::simple_imap::BulkInput;
+use pmb_mail::simple_imap::{BulkInput, MessageLabels};
 use pmb_services::undo_journal::{JournalItem, MovedTo, UndoTool};
 use serde::Serialize;
 use serde_json::{Map, Value, json};
@@ -117,7 +117,7 @@ async fn get_filing_candidates(ctx: &ToolContext, call: &Call) -> ToolResult {
     let mut kept = wanted
         .into_iter()
         .zip(labels)
-        .filter(|(_, labels)| !unfiled_only || !labels.iter().any(|l| is_label(l)))
+        .filter(|(_, labels)| !unfiled_only || !labels.labels.iter().any(|l| is_label(l)))
         .skip(if unfiled_only { offset } else { 0 });
     let page: Vec<Value> = kept
         .by_ref()
@@ -167,7 +167,7 @@ async fn get_filing_candidates(ctx: &ToolContext, call: &Call) -> ToolResult {
 /// shown: sender, subject and preview).
 /// The index knows a message's labels only when it synced the label folders; for the rest Bridge is asked, in one
 /// batch (cached per label folder state, ADR-015).
-async fn labels_of(bundle: &Bundle, emails: &[&EmailSummary]) -> Vec<Vec<String>> {
+async fn labels_of(bundle: &Bundle, emails: &[&EmailSummary]) -> Vec<MessageLabels> {
     let unknown: Vec<(Option<String>, String)> = emails
         .iter()
         .filter(|email| email.labels.is_empty())
@@ -178,9 +178,15 @@ async fn labels_of(bundle: &Bundle, emails: &[&EmailSummary]) -> Vec<Vec<String>
         .iter()
         .map(|email| {
             if email.labels.is_empty() {
-                asked.next().unwrap_or_default()
+                asked.next().unwrap_or(MessageLabels {
+                    labels: Vec::new(),
+                    complete: false,
+                })
             } else {
-                email.labels.clone()
+                MessageLabels {
+                    labels: email.labels.clone(),
+                    complete: true,
+                }
             }
         })
         .collect()
@@ -190,7 +196,7 @@ fn candidate(
     ctx: &ToolContext,
     bundle: &Bundle,
     email: &EmailSummary,
-    labels: Vec<String>,
+    labels: MessageLabels,
 ) -> Value {
     let id = ctx.prefixed_id_for(bundle, &email.id);
     let preview = email
@@ -208,8 +214,18 @@ fn candidate(
     out.insert("folder".into(), json!(email.folder));
     out.insert(
         "labels".into(),
-        json!(labels.iter().map(|l| label_name(l)).collect::<Vec<_>>()),
+        json!(
+            labels
+                .labels
+                .iter()
+                .map(|l| label_name(l))
+                .collect::<Vec<_>>()
+        ),
     );
+    // Some label folders were not checked in time: the labels above may miss some.
+    if !labels.complete {
+        out.insert("labelsComplete".into(), json!(false));
+    }
     out.insert("isRead".into(), json!(email.is_read));
     out.insert(
         "isAutomated".into(),
@@ -471,7 +487,7 @@ async fn plan(bundle: &Bundle, targets: &Targets, decisions: &[Decision]) -> Vec
             }))
             .cloned()
             .collect();
-        match bundle.imap.get_email_by_id(&decision.email_id).await {
+        match bundle.imap.get_email_for_change(&decision.email_id).await {
             Err(error) => {
                 item.status = "conflict";
                 item.error = Some(format!(

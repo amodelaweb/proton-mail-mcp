@@ -38,6 +38,7 @@ fn detail(from: &[&str], to: &[&str], cc: &[&str], reply_to: &[&str]) -> EmailDe
         text: None,
         html: None,
         headers: serde_json::Map::new(),
+        labels_complete: None,
     }
 }
 

@@ -9,8 +9,8 @@ use std::time::Duration;
 
 use imap_common::*;
 use pmb_mail::SimpleImapService;
-use pmb_mail::simple_imap::LabelSource;
 use pmb_mail::simple_imap::pure::LABEL_RESOLVE_PER_FOLDER_TIMEOUT_MS;
+use pmb_mail::simple_imap::{LabelSource, MessageLabels};
 use pmb_mail::testing::fake_bridge::{FakeBridge, FakeFolder};
 
 async fn labelled() -> FakeBridge {
@@ -127,24 +127,45 @@ async fn a_change_in_one_label_folder_refreshes_exactly_that_folder() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_label_folder_past_its_timeout_finishes_on_its_connection_and_is_used_next_time() {
+async fn a_label_folder_past_the_read_budget_is_marked_incomplete_and_used_next_time() {
     let bridge = labelled().await;
     let service = service(&bridge);
-    // Labels/A answers a second after the first check of it stopped waiting; the answer step finds the command
-    // finished on the same connection and goes on from there.
-    bridge.delay_next(
-        "EXAMINE \"LABELS/A\"",
-        LABEL_RESOLVE_PER_FOLDER_TIMEOUT_MS + 1000,
-    );
-    assert_eq!(labels(&service, "INBOX::1").await, ["Labels/A", "Labels/B"]);
-    tokio::time::sleep(Duration::from_millis(1500)).await;
-    assert_eq!(labels(&service, "INBOX::1").await, ["Labels/A", "Labels/B"]);
+    // Labels/A answers long after the read stopped waiting for it: the read says its labels are incomplete, and the
+    // next read finds the command finished on the same connection and goes on from there.
+    let late = LABEL_RESOLVE_PER_FOLDER_TIMEOUT_MS + 1000;
+    bridge.delay_next("EXAMINE \"LABELS/A\"", late);
+    let started = std::time::Instant::now();
+    let first = service.get_email_by_id("INBOX::1").await.unwrap();
+    assert!(started.elapsed() < Duration::from_millis(2000));
+    assert_eq!(first.summary.labels, ["Labels/B"]);
+    assert_eq!(first.labels_complete, Some(false));
+    tokio::time::sleep(Duration::from_millis(late + 500).saturating_sub(started.elapsed())).await;
+    let second = service.get_email_by_id("INBOX::1").await.unwrap();
+    assert_eq!(second.summary.labels, ["Labels/A", "Labels/B"]);
+    assert_eq!(second.labels_complete, None);
     assert_eq!(
         bridge.logins(),
         4,
         "no connection was dropped and opened again"
     );
     assert_eq!(count(&bridge, "LOGOUT"), 0);
+}
+
+/// Only the first 20 label folders are looked at (the reference's bound): past it, the labels say they may be partial.
+#[tokio::test]
+async fn labels_past_the_folder_bound_are_marked_incomplete() {
+    let mut folders = vec![("INBOX".to_string(), FakeFolder::new(7, vec![message(1)]))];
+    folders.extend((0..21).map(|i| {
+        (
+            format!("Labels/L{i:02}"),
+            FakeFolder::new(200 + i, vec![message(1)]),
+        )
+    }));
+    let bridge = bridge_with(folders).await;
+    let service = service(&bridge);
+    let detail = service.get_email_by_id("INBOX::1").await.unwrap();
+    assert_eq!(detail.summary.labels.len(), 20);
+    assert_eq!(detail.labels_complete, Some(false));
 }
 
 #[tokio::test]
@@ -254,7 +275,9 @@ async fn labels_of_many_messages_check_each_label_folder_once() {
     let messages: Vec<(Option<String>, String)> = (1..=50)
         .map(|uid| (Some(format!("<m{uid}@fake.bridge>")), "INBOX".to_owned()))
         .collect();
-    let labels = service.resolve_labels_for(&messages).await;
+    let answers = service.resolve_labels_for(&messages).await;
+    assert!(answers.iter().all(|a| a.complete));
+    let labels: Vec<Vec<String>> = answers.into_iter().map(|a| a.labels).collect();
     assert_eq!(labels.len(), 50);
     assert_eq!(labels[0], Vec::<String>::new());
     assert_eq!(labels[1], ["Labels/Even"]);
@@ -279,7 +302,16 @@ async fn labels_of_many_messages_check_each_label_folder_once() {
         .await;
     assert_eq!(
         mixed,
-        [Vec::<String>::new(), vec!["Labels/Even".to_owned()]]
+        [
+            MessageLabels {
+                labels: Vec::new(),
+                complete: true
+            },
+            MessageLabels {
+                labels: vec!["Labels/Even".to_owned()],
+                complete: true
+            }
+        ]
     );
 }
 

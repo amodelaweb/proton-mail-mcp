@@ -28,7 +28,7 @@ use serde_json::{Value, json};
 use tokio::sync::{Mutex, MutexGuard, Notify, watch};
 
 pub use attachments::*;
-pub use labels::LabelSource;
+pub use labels::{LabelSource, MessageLabels};
 pub use messages::*;
 pub use parse::{ParsedAttachment, ParsedMail};
 pub use pure::*;
