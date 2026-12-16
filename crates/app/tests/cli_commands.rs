@@ -1344,3 +1344,57 @@ async fn bridge_smoke_reads_indexes_drafts_locally_and_changes_nothing_without_t
     assert!(writes.is_empty(), "{writes:?}");
     assert!(smtp.received().is_empty(), "nothing was sent");
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn mail_watch_commands_create_wait_list_and_delete() {
+    let bridge = bridge("dummy").await;
+    let env = Env::new(bridge.port);
+
+    let created = run_async(
+        &env,
+        &[
+            "watch-mail",
+            "boss",
+            "--from",
+            "boss@corp.example",
+            "--mode",
+            "every",
+        ],
+        &[],
+    )
+    .await;
+    assert_eq!(created.code(), 0, "{}", created.stderr());
+    assert_eq!(
+        created.json()["watch"]["filters"]["from"],
+        "boss@corp.example"
+    );
+
+    bridge.add_message(
+        "INBOX",
+        create_message(
+            3,
+            MessageOptions {
+                subject: Some("Your code".into()),
+                from: Some("boss@corp.example".into()),
+                body: Some("Your verification code is 552817\r\n".into()),
+                date: Some(chrono::Utc::now()),
+                ..MessageOptions::default()
+            },
+        ),
+    );
+    let waited = run_async(
+        &env,
+        &["wait-mail", "--watchId", "boss", "--timeoutSeconds", "30"],
+        &[],
+    )
+    .await;
+    assert_eq!(waited.code(), 0, "{}", waited.stderr());
+    assert_eq!(waited.json()["codes"], serde_json::json!(["552817"]));
+
+    let listed = run_async(&env, &["mail-watches"], &[]).await;
+    assert_eq!(listed.json()["watches"][0]["matchCount"], 1);
+    let deleted = run_async(&env, &["unwatch-mail", "boss"], &[]).await;
+    assert_eq!(deleted.json()["deleted"], true, "{}", deleted.stderr());
+    let listed = run_async(&env, &["mail-watches"], &[]).await;
+    assert_eq!(listed.json()["watches"], serde_json::json!([]));
+}

@@ -22,7 +22,10 @@ use pmb_core::runtime_policy::StepUp;
 use pmb_core::types::{HttpServerConfig, OAuthScopes, ProtonMailConfig, SafetyMode};
 use pmb_tools::Dispatcher;
 use pmb_tools::context::ToolContext;
-use rmcp::model::{CallToolResult, ErrorCode, JsonObject, ReadResourceResult, Resource};
+use rmcp::model::{
+    CallToolResult, CustomRequest, CustomResult, ErrorCode, ExtensionCapabilities, JsonObject,
+    ReadResourceResult, Resource,
+};
 use rmcp::service::{Peer, RequestContext};
 use rmcp::transport::streamable_http_server::session::SessionManager;
 use rmcp::transport::streamable_http_server::session::local::LocalSessionManager;
@@ -739,6 +742,19 @@ impl ToolDispatcher for SessionLayer {
 
     async fn unsubscribe_events(&self) {
         self.inner.unsubscribe_events().await;
+    }
+
+    fn extensions(&self) -> ExtensionCapabilities {
+        self.inner.extensions()
+    }
+
+    // Events are reads, which every scope allows.
+    async fn custom_request(
+        &self,
+        request: CustomRequest,
+        ctx: RequestContext<RoleServer>,
+    ) -> Option<Result<CustomResult, ErrorData>> {
+        self.inner.custom_request(request, ctx).await
     }
 }
 

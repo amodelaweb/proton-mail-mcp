@@ -17,7 +17,9 @@ use base64::engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD};
 use bytes::Bytes;
 use http_body_util::Full;
 use hyper_util::rt::TokioIo;
-use pmb_mail::testing::fake_bridge::{FakeBridge, FakeBridgeOptions, FakeFolder};
+use pmb_mail::testing::fake_bridge::{
+    FakeBridge, FakeBridgeOptions, FakeFolder, MessageOptions, create_message,
+};
 use pmb_mail::testing::fake_smtp::{FakeSmtp, FakeSmtpOptions, start_fake_smtp};
 use pmb_mail::testing::make_certificate;
 use ring::rand::SystemRandom;
@@ -25,9 +27,11 @@ use ring::signature::{
     ECDSA_P256_SHA256_FIXED_SIGNING, EcdsaKeyPair, KeyPair, RSA_PKCS1_SHA256, RsaKeyPair,
 };
 use rmcp::model::{
-    CallToolRequestParams, ClientConfig, ElicitRequestParams, ElicitResult, ElicitationAction,
+    CallToolRequestParams, ClientConfig, ClientRequest, CustomNotification, CustomRequest,
+    ElicitRequestParams, ElicitResult, ElicitationAction, NotificationMetaObject,
+    ResourceUpdatedNotificationParam, ServerResult, SubscribeRequestParams,
 };
-use rmcp::service::{RequestContext, RunningService};
+use rmcp::service::{NotificationContext, RequestContext, RunningService};
 use rmcp::transport::StreamableHttpClientTransport;
 use rmcp::transport::streamable_http_client::StreamableHttpClientTransportConfig;
 use rmcp::{ClientHandler, ErrorData, RoleClient, ServiceExt};
@@ -210,7 +214,7 @@ struct Server {
     child: Child,
     url: String,
     smtp: FakeSmtp,
-    _bridge: FakeBridge,
+    bridge: FakeBridge,
     _home: tempfile::TempDir,
 }
 
@@ -298,7 +302,7 @@ impl Server {
             child,
             url: format!("http://{address}/mcp"),
             smtp,
-            _bridge: bridge,
+            bridge,
             _home: home,
         }
     }
@@ -1397,4 +1401,214 @@ async fn url_only_setup_end_to_end() {
     ))
     .await;
     assert_eq!(prm["authorization_servers"], json!(["http://localhost"]));
+}
+
+/// A client that records the resources/updated notifications it gets.
+#[derive(Clone, Default)]
+struct Listener {
+    updated: Arc<Mutex<Vec<String>>>,
+    custom: Arc<Mutex<Vec<Value>>>,
+}
+
+impl ClientHandler for Listener {
+    fn get_info(&self) -> ClientConfig {
+        Client::default().get_info()
+    }
+
+    async fn on_resource_updated(
+        &self,
+        params: ResourceUpdatedNotificationParam,
+        _: NotificationContext<RoleClient>,
+    ) {
+        self.updated.lock().unwrap().push(params.uri);
+    }
+
+    async fn on_custom_notification(
+        &self,
+        notification: CustomNotification,
+        context: NotificationContext<RoleClient>,
+    ) {
+        // rmcp 3.15 hands a custom notification's `_meta` to the handler inside `context.extensions`.
+        let meta = context
+            .extensions
+            .get::<NotificationMetaObject>()
+            .and_then(NotificationMetaObject::subscription_id);
+        let mut params = notification.params.unwrap_or(json!({}));
+        params["_meta"] = json!({
+            "io.modelcontextprotocol/subscriptionId": meta.map(|id| serde_json::to_value(id).unwrap()),
+        });
+        self.custom
+            .lock()
+            .unwrap()
+            .push(json!({ "method": notification.method, "params": params }));
+    }
+}
+
+/// Two HTTP sessions: the one subscribed to protonmail://events is told of a mail watch match found by the other;
+/// the other, not subscribed, is told nothing.
+#[tokio::test]
+async fn a_watch_match_reaches_only_the_subscribed_http_session() {
+    let server = Server::start(None, &[("PROTONMAIL_HTTP_INSECURE_NO_AUTH", "true")]).await;
+    let session = async |listener: &Listener| {
+        listener
+            .clone()
+            .serve(StreamableHttpClientTransport::from_config(
+                StreamableHttpClientTransportConfig::with_uri(server.url.clone()),
+            ))
+            .await
+            .unwrap()
+    };
+    let (listening, acting) = (Listener::default(), Listener::default());
+    let listening_client = session(&listening).await;
+    let acting_client = session(&acting).await;
+    #[allow(deprecated)]
+    listening_client
+        .subscribe(SubscribeRequestParams::new("protonmail://events"))
+        .await
+        .unwrap();
+
+    let call = async |name: &str, args: Value| {
+        let result = acting_client
+            .call_tool(
+                CallToolRequestParams::new(name.to_owned())
+                    .with_arguments(args.as_object().unwrap().clone()),
+            )
+            .await
+            .unwrap();
+        let value = serde_json::to_value(&result).unwrap();
+        assert!(value["isError"] != true, "{name}: {value}");
+        serde_json::from_str::<Value>(value["content"][0]["text"].as_str().unwrap()).unwrap()
+    };
+    call(
+        "create_mail_watch",
+        json!({ "name": "boss", "from": "boss@corp.example" }),
+    )
+    .await;
+    server.bridge.add_message(
+        "INBOX",
+        create_message(
+            1,
+            MessageOptions {
+                subject: Some("Budget".into()),
+                from: Some("boss@corp.example".into()),
+                date: Some(chrono::Utc::now()),
+                ..MessageOptions::default()
+            },
+        ),
+    );
+    let found = call(
+        "wait_for_mail_match",
+        json!({ "watchId": "boss", "timeoutSeconds": 60 }),
+    )
+    .await;
+    assert_eq!(found["matched"], true, "{found}");
+
+    for _ in 0..300 {
+        if !listening.updated.lock().unwrap().is_empty() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert_eq!(
+        *listening.updated.lock().unwrap(),
+        vec!["protonmail://events"]
+    );
+    assert!(acting.updated.lock().unwrap().is_empty());
+    listening_client.cancel().await.unwrap();
+    acting_client.cancel().await.unwrap();
+}
+
+/// The Events extension over Streamable HTTP: advertised, polled, and pushed on events/stream.
+#[tokio::test]
+async fn mail_events_are_polled_and_streamed_over_http() {
+    let server = Server::start(None, &[("PROTONMAIL_HTTP_INSECURE_NO_AUTH", "true")]).await;
+    let listener = Listener::default();
+    let client = listener
+        .clone()
+        .serve(StreamableHttpClientTransport::from_config(
+            StreamableHttpClientTransportConfig::with_uri(server.url.clone()),
+        ))
+        .await
+        .unwrap();
+    let capabilities = serde_json::to_value(client.peer_info().unwrap()).unwrap();
+    assert_eq!(
+        capabilities["capabilities"]["extensions"]["io.modelcontextprotocol/events"],
+        json!({})
+    );
+    let request = |method: &str, params: Value| {
+        let client = client.peer().clone();
+        let method = method.to_owned();
+        async move {
+            match client
+                .send_request(ClientRequest::CustomRequest(CustomRequest::new(
+                    method,
+                    Some(params),
+                )))
+                .await
+                .unwrap()
+            {
+                ServerResult::CustomResult(result) => result.0,
+                other => panic!("{other:?}"),
+            }
+        }
+    };
+    let args = json!({ "from": "boss@corp.example" });
+    let started = request(
+        "events/poll",
+        json!({ "name": "email.received", "arguments": args, "cursor": null }),
+    )
+    .await;
+    let streaming = tokio::spawn(request(
+        "events/stream",
+        json!({ "name": "email.received", "arguments": args, "cursor": started["cursor"], "heartbeatMs": 5000 }),
+    ));
+    let seen = |method: &str| {
+        listener
+            .custom
+            .lock()
+            .unwrap()
+            .iter()
+            .find(|n| n["method"] == method)
+            .cloned()
+    };
+    for _ in 0..600 {
+        if seen("notifications/events/active").is_some() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    let active = seen("notifications/events/active").expect("events/active");
+    assert!(
+        active["params"]["_meta"]["io.modelcontextprotocol/subscriptionId"].is_number(),
+        "{active}"
+    );
+    server.bridge.add_message(
+        "INBOX",
+        create_message(
+            1,
+            MessageOptions {
+                subject: Some("Budget".into()),
+                from: Some("boss@corp.example".into()),
+                date: Some(chrono::Utc::now()),
+                ..MessageOptions::default()
+            },
+        ),
+    );
+    for _ in 0..600 {
+        if seen("notifications/events/event").is_some() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    let event = seen("notifications/events/event").expect("events/event");
+    assert_eq!(event["params"]["data"]["subject"], "Budget");
+    streaming.abort();
+
+    let polled = request(
+        "events/poll",
+        json!({ "name": "email.received", "arguments": args, "cursor": started["cursor"] }),
+    )
+    .await;
+    assert_eq!(polled["events"][0]["eventId"], event["params"]["eventId"]);
+    client.cancel().await.unwrap();
 }
