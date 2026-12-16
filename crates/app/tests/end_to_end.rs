@@ -426,7 +426,7 @@ async fn mail_events_stream_beside_a_listen_on_2026_07_28() {
             ),
         );
         let event = server.wait_for(for_stream("notifications/events/event"));
-        assert_eq!(event["params"]["data"]["subject"], "Budget");
+        assert_eq!(marked_text(&event["params"]["data"]["subject"]), "Budget");
         for id in [800, 900] {
             server.send(
                 &json!({ "jsonrpc": "2.0", "method": "notifications/cancelled",
