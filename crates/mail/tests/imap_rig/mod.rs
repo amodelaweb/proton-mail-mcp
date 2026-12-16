@@ -1,6 +1,5 @@
 //! For the search/sync ports: a STARTTLS front for a plaintext fake Bridge that rewrites the server's lines on their
-//! way to the client (the fake Bridge always answers BODYSTRUCTURE as one text/plain part and the envelope with its
-//! own date), and small readers of the commands the fake Bridge saw.
+//! way to the client (e.g. a BODYSTRUCTURE with an attachment the source does not hold, or another envelope date), and small readers of the commands the fake Bridge saw.
 #![allow(dead_code, clippy::unwrap_used, clippy::expect_used)]
 
 use std::collections::HashMap;
@@ -124,19 +123,39 @@ pub fn fetch_uid(line: &str) -> Option<u32> {
         .ok()
 }
 
-/// Replaces the fake Bridge's one-part BODYSTRUCTURE with text plus one attachment, for the UIDs given.
+/// The end (exclusive) of the parenthesised value starting at `start`, skipping quoted strings.
+fn list_end(line: &str, start: usize) -> Option<usize> {
+    let (mut depth, mut quoted, mut escaped) = (0usize, false, false);
+    for (offset, c) in line[start..].char_indices() {
+        match c {
+            _ if escaped => escaped = false,
+            '\\' if quoted => escaped = true,
+            '"' => quoted = !quoted,
+            '(' if !quoted => depth += 1,
+            ')' if !quoted => {
+                depth -= 1;
+                if depth == 0 {
+                    return Some(start + offset + 1);
+                }
+            }
+            _ => {}
+        }
+    }
+    None
+}
+
+/// Replaces the fake Bridge's BODYSTRUCTURE with text plus one attachment, for the UIDs given.
 pub fn attachments(by_uid: HashMap<u32, String>) -> Rewrite {
     Arc::new(move |line: &str| {
         let Some(name) = fetch_uid(line).and_then(|uid| by_uid.get(&uid)) else {
             return line.to_owned();
         };
-        let Some(start) = line.find("BODYSTRUCTURE (\"TEXT\" \"PLAIN\"") else {
+        let Some(start) = line.find("BODYSTRUCTURE (") else {
             return line.to_owned();
         };
-        let Some(length) = line[start..].find(" 3)") else {
+        let Some(end) = list_end(line, start + "BODYSTRUCTURE ".len()) else {
             return line.to_owned();
         };
-        let end = start + length + " 3)".len();
         format!(
             "{}BODYSTRUCTURE ((\"TEXT\" \"PLAIN\" (\"CHARSET\" \"utf-8\") NIL NIL \"7BIT\" 10 1)(\"APPLICATION\" \"PDF\" (\"NAME\" \"{name}\") NIL NIL \"BASE64\" 100 NIL (\"ATTACHMENT\" (\"FILENAME\" \"{name}\")) NIL) \"MIXED\"){}",
             &line[..start],

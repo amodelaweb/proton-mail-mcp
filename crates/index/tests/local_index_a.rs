@@ -722,6 +722,57 @@ fn record_snapshot_preserves_preview_attachment_text_across_a_flags_only_re_sync
 }
 
 #[test]
+fn a_flags_only_re_sync_never_downgrades_has_attachments_stored_from_the_full_message() {
+    with_service(|service, _| {
+        let row = |extra: Value| {
+            let mut base = json!({
+                "messageId": "<doc@example.com>", "subject": "Contract",
+                "from": [{ "address": "person@example.com" }],
+                "date": "2026-03-25T09:00:00.000Z", "internalDate": "2026-03-25T09:00:00.000Z",
+            });
+            for (key, value) in extra.as_object().unwrap() {
+                base[key] = value.clone();
+            }
+            mail("INBOX::41", "INBOX", 41, base)
+        };
+        let record = |email: Value, strategy: &str| {
+            service
+                .record_snapshot(&snapshot(json!({
+                    "syncedAt": "2026-03-25T10:00:00.000Z",
+                    "folders": [inbox(1, 1)],
+                    "folderStats": [{ "folder": "INBOX", "fetched": 1, "total": 1, "strategy": strategy }],
+                    "emails": [email],
+                })))
+                .unwrap();
+        };
+        record(
+            row(json!({
+                "hasAttachments": true,
+                "attachments": [{ "id": "abc", "filename": "contract.pdf", "contentType": "application/pdf" }],
+            })),
+            "recent",
+        );
+        // A listing-only refresh of the same UID whose structure read found nothing.
+        record(
+            row(json!({ "isRead": true, "hasAttachments": false, "attachments": [] })),
+            "incremental_window",
+        );
+
+        let stored = service.get_indexed_email("INBOX::41").unwrap().unwrap();
+        assert!(stored.is_read, "the refresh still updates flags");
+        assert!(
+            stored.has_attachments,
+            "hasAttachments must not be downgraded"
+        );
+        assert_eq!(
+            stored.attachments[0].filename.as_deref(),
+            Some("contract.pdf"),
+            "the stored attachment list must survive an empty refresh"
+        );
+    });
+}
+
+#[test]
 fn search_treats_a_query_of_only_fts5_keyword_hyphen_tokens_as_a_real_zero_match_search_not_a_dropped_query()
  {
     with_service(|service, _| {

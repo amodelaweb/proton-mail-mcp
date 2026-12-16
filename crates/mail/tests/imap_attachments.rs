@@ -358,8 +358,7 @@ async fn looking_an_attachment_up_by_a_filename_that_two_attachments_share_is_an
     );
 }
 
-/// The service half of the tool test: a save (`for_save`) returns the whole content, never inline text. (The fake
-/// Bridge reports a one-part BODYSTRUCTURE, so the size estimate behind the inline refusal cannot be exercised here.)
+/// The service half of the tool test: a save (`for_save`) returns the whole content, never inline text.
 #[tokio::test]
 async fn get_attachment_content_with_save_to_saves_a_large_attachment_instead_of_refusing_it_without_include_base64()
  {

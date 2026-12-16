@@ -558,7 +558,11 @@ pub fn extract_attachments(structure: Option<&MessageStructure>) -> Vec<EmailAtt
         let has_filename = filename.as_deref().is_some_and(|f| !f.is_empty());
         let looks_like_attachment = disposition.as_deref() == Some("attachment")
             || (disposition.as_deref() == Some("inline") && has_filename);
-        if looks_like_attachment || has_filename {
+        // The parsed message counts every part that is not a text body (a nameless cid image too): so does this.
+        let content_type = node.content_type.as_deref().unwrap_or("text/plain");
+        let non_body_part = !content_type.starts_with("multipart/")
+            && !matches!(content_type, "text/plain" | "text/html");
+        if looks_like_attachment || has_filename || non_body_part {
             let class = classify_attachment(&AttachmentClassInput {
                 filename: filename.as_deref(),
                 content_type: node.content_type.as_deref(),
