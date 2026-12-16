@@ -1,5 +1,19 @@
 # Changelog
 
+## [1.2.0](https://github.com/amodelaweb/proton-mail-mcp/compare/v1.1.1...v1.2.0) (2026-12-16)
+
+
+### ✨ Features
+
+* **security:** mark mail text as untrusted for the model ([#20](https://github.com/amodelaweb/proton-mail-mcp/issues/20)) ([f5f4ba8](https://github.com/amodelaweb/proton-mail-mcp/commit/f5f4ba8b401349833f8fb551413769a4dd0c316e))
+* **tools:** add mail watches and MCP mail events ([#19](https://github.com/amodelaweb/proton-mail-mcp/issues/19)) ([c4e04f8](https://github.com/amodelaweb/proton-mail-mcp/commit/c4e04f8c09cb6600daafa71a773a79db5f761cb2))
+* **tools:** show mail inside Claude with MCP Apps ([#21](https://github.com/amodelaweb/proton-mail-mcp/issues/21)) ([4555c97](https://github.com/amodelaweb/proton-mail-mcp/commit/4555c9750ab208b9140e45b04402f552aadce236))
+
+
+### 🐛 Bug Fixes
+
+* **imap:** listing hasAttachments matches the full message ([#24](https://github.com/amodelaweb/proton-mail-mcp/issues/24)) ([ce26fcb](https://github.com/amodelaweb/proton-mail-mcp/commit/ce26fcb54d0e7b3ffd7c155f31e1414206b208da))
+
 ## [1.1.1](https://github.com/amodelaweb/proton-mail-mcp/compare/v1.1.0...v1.1.1) (2026-12-15)
 
 
