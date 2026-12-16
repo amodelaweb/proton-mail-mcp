@@ -1,7 +1,7 @@
 //! `tools/index-refresh.ts`: keeping the local index fresh for the tools that read it: refresh before a search or a
 //! digest, with a time limit, and a probe that tells whether a folder changed.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::{Mutex, PoisonError};
 use std::time::Duration;
 
@@ -108,13 +108,20 @@ pub async fn mailbox_changed_since_checkpoint(
 /// probe for a while instead of paying the timeout on every search.
 pub const SEARCH_REFRESH_TIMEOUT_MS: u64 = 3_000;
 pub const SEARCH_REFRESH_BACKOFF_MS: i64 = 60_000;
+/// Bound of a refresh run in the background, so a hung one never holds the single flight forever.
+pub const SEARCH_REFRESH_BACKGROUND_TIMEOUT_MS: u64 = 120_000;
 
 static SEARCH_REFRESH_SKIP_UNTIL: Mutex<Option<HashMap<usize, i64>>> = Mutex::new(None);
+/// Accounts with a background refresh in flight.
+static SEARCH_REFRESH_IN_FLIGHT: Mutex<Option<HashSet<usize>>> = Mutex::new(None);
 
 fn bundle_key(bundle: &AccountBundle) -> usize {
     std::ptr::from_ref(bundle) as usize
 }
 
+/// Before a search of the index. While the background sync (interval and IDLE watch) keeps the index current, the
+/// search is served at once and the refresh runs in the background, one per account at a time. Otherwise (auto-sync
+/// off, or an empty index) the search waits for it, up to `SEARCH_REFRESH_TIMEOUT_MS`.
 pub async fn refresh_index_for_search(bundle: &AccountBundle) {
     let key = bundle_key(bundle);
     let skip_until = SEARCH_REFRESH_SKIP_UNTIL
@@ -126,20 +133,74 @@ pub async fn refresh_index_for_search(bundle: &AccountBundle) {
     if now_millis() < skip_until {
         return;
     }
+    let indexed = on_index(&bundle.index, |index| index.get_freshness())
+        .await
+        .is_ok_and(|status| status.stored_message_count > 0);
+    if indexed && bundle.background_sync.keeps_index_fresh() {
+        if !SEARCH_REFRESH_IN_FLIGHT
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get_or_insert_with(HashSet::new)
+            .insert(key)
+        {
+            return;
+        }
+        let (imap, index, slug) = (
+            bundle.imap.clone(),
+            bundle.index.clone(),
+            bundle.account.slug.clone(),
+        );
+        tokio::spawn(async move {
+            run_search_refresh(
+                &imap,
+                &index,
+                key,
+                &slug,
+                SEARCH_REFRESH_BACKGROUND_TIMEOUT_MS,
+            )
+            .await;
+            if let Some(set) = SEARCH_REFRESH_IN_FLIGHT
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .as_mut()
+            {
+                set.remove(&key);
+            }
+        });
+        return;
+    }
+    run_search_refresh(
+        &bundle.imap,
+        &bundle.index,
+        key,
+        &bundle.account.slug,
+        SEARCH_REFRESH_TIMEOUT_MS,
+    )
+    .await;
+}
+
+/// The refresh of the indexed folders, within `timeout_ms`; a failure backs off the next ones.
+async fn run_search_refresh(
+    imap: &SimpleImapService,
+    index: &Arc<LocalIndexService>,
+    key: usize,
+    slug: &str,
+    timeout_ms: u64,
+) {
     let input = RefreshInput {
         folder: Some("INBOX".into()),
         limit_per_folder: Some(100),
         ..RefreshInput::default()
     };
     let outcome = tokio::time::timeout(
-        Duration::from_millis(SEARCH_REFRESH_TIMEOUT_MS),
-        maybe_refresh_local_index(&bundle.imap, &bundle.index, input),
+        Duration::from_millis(timeout_ms),
+        maybe_refresh_local_index(imap, index, input),
     )
     .await;
     let error = match outcome {
         Ok(Ok(_)) => return,
         Ok(Err(error)) => error.to_string(),
-        Err(_) => format!("refresh did not finish in {SEARCH_REFRESH_TIMEOUT_MS} ms"),
+        Err(_) => format!("refresh did not finish in {timeout_ms} ms"),
     };
     SEARCH_REFRESH_SKIP_UNTIL
         .lock()
@@ -149,7 +210,7 @@ pub async fn refresh_index_for_search(bundle: &AccountBundle) {
     logger().warn(
         "search_indexed_emails: refresh skipped, serving the local index",
         "MCPServer",
-        Some(json!({ "account": bundle.account.slug, "error": error })),
+        Some(json!({ "account": slug, "error": error })),
     );
 }
 
