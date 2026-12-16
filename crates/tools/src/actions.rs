@@ -199,6 +199,7 @@ pub async fn sync_draft_to_remote_locked(
             references: draft.references.clone(),
             message_id: Some(draft.draft_message_id.clone()),
             attachments: Some(draft.attachments.clone()),
+            html_body: crate::compose::draft_html_body(draft),
             // Draft content is final, as in send_draft: a signature here would differ from what is sent, or double.
             append_signature: Some(false),
             ..SendEmailInput::default()

@@ -2247,6 +2247,7 @@ dependencies = [
  "cpu-time",
  "futures",
  "indexmap",
+ "mail-parser",
  "percent-encoding",
  "pmb-core",
  "pmb-extract",

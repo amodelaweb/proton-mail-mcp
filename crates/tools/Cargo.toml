@@ -40,6 +40,7 @@ pmb-extract.workspace = true
 tempfile.workspace = true
 pmb-mail = { workspace = true, features = ["testing"] }
 cpu-time = "1"
+mail-parser.workspace = true
 
 # Attachment text extraction re-runs the test binary as its worker, so these tests have their own main.
 [[test]]

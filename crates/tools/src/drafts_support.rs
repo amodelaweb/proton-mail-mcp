@@ -63,6 +63,10 @@ pub fn redact_draft_attachments_for_listing(draft: &DraftRecord) -> Value {
 
 /// [`redact_draft_attachments_for_listing`] on a draft that is already JSON (one with extra keys such as remoteSync).
 pub fn redact_draft_value(value: &mut Value) {
+    // The stored quote repeats the original (and its HTML) that the body already shows.
+    if let Some(map) = value.as_object_mut() {
+        map.shift_remove("quote");
+    }
     if let Some(attachments) = value.get("attachments").and_then(Value::as_array) {
         let redacted = redact_attachments(attachments);
         value["attachments"] = redacted;

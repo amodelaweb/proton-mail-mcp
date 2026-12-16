@@ -5,7 +5,8 @@ use std::sync::LazyLock;
 
 use pmb_core::helpers::{fold_quoted_history, is_self_address, is_valid_email, lower_case_address};
 use pmb_core::js::{decode_uri_component, utf16_prefix};
-use pmb_core::types::{EmailAddress, EmailDetail, HtmlBody};
+use pmb_core::types::{DraftQuote, DraftRecord, EmailAddress, EmailDetail, HtmlBody};
+use pmb_mail::smtp::plain_text_to_html;
 use regex::Regex;
 use serde_json::{Map, Value, json};
 
@@ -445,7 +446,7 @@ fn original_date<'a>(detail: &'a EmailDetail, fallback: &'a str) -> &'a str {
 fn original_html(detail: &EmailDetail) -> String {
     match &detail.html {
         Some(HtmlBody::Html(html)) if !html.is_empty() => strip_unshippable_images(html),
-        _ => pmb_mail::smtp::plain_text_to_html(original_text(detail)),
+        _ => plain_text_to_html(original_text(detail)),
     }
 }
 
@@ -495,6 +496,46 @@ pub fn build_forward_text(detail: &EmailDetail, body: Option<&str>) -> String {
         .map(|(_, line)| line.as_str())
         .collect::<Vec<_>>()
         .join("\n")
+}
+
+/// The HTML alternative of a plain-text reply: its text as HTML, then the original quoted with its own HTML, as a mail
+/// client does. The text part stays [`build_reply_text`].
+pub fn build_plain_reply_html(detail: &EmailDetail, body: &str) -> String {
+    build_reply_html(detail, &plain_text_to_html(&trim_body_edges(body)))
+}
+
+/// [`build_plain_reply_html`] for a forward.
+pub fn build_plain_forward_html(detail: &EmailDetail, body: Option<&str>) -> String {
+    let note = body.map(|b| plain_text_to_html(&trim_body_edges(b)));
+    build_forward_html(detail, note.as_deref())
+}
+
+/// What a plain-text reply draft stores: the tail [`build_reply_text`] adds after the body, and its HTML.
+pub fn reply_draft_quote(detail: &EmailDetail) -> DraftQuote {
+    DraftQuote {
+        text: build_reply_text(detail, ""),
+        html: build_reply_html(detail, ""),
+    }
+}
+
+/// [`reply_draft_quote`] for a forward.
+pub fn forward_draft_quote(detail: &EmailDetail) -> DraftQuote {
+    DraftQuote {
+        text: build_forward_text(detail, None),
+        html: build_forward_html(detail, None),
+    }
+}
+
+/// The HTML alternative of a plain-text draft whose body still ends with its stored quote: the user's text as HTML,
+/// then the quote's HTML. `None` (text derived from the body as before) for an HTML draft or a quote edited away.
+pub fn draft_html_body(draft: &DraftRecord) -> Option<String> {
+    let quote = draft.quote.as_ref().filter(|_| !draft.is_html)?;
+    let own = draft.body.strip_suffix(&quote.text)?;
+    Some(format!(
+        "{}{}",
+        plain_text_to_html(own.trim_end()),
+        quote.html
+    ))
 }
 
 /// HTML counterpart of [`build_reply_text`], for an HTML body (or the HTML part of a Markdown reply): the original's own
