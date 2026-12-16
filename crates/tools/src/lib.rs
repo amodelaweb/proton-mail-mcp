@@ -18,6 +18,7 @@ pub mod results;
 
 // One module per reference tool file.
 pub mod actions;
+pub mod apps;
 pub mod attachments;
 pub mod audit;
 pub mod brief;

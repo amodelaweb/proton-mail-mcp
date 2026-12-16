@@ -426,6 +426,9 @@ impl Dispatcher {
 
     /// `resources/read`: `{contents: [{uri, mimeType, text | blob}]}`.
     pub async fn read_resource(&self, uri: &str) -> ToolResult<Value> {
+        if let Some(app) = crate::apps::read_app_resource(uri) {
+            return Ok(app);
+        }
         let ctx = &*self.ctx;
         let content = |mime: &str, text: String| json!({ "contents": [{ "uri": uri, "mimeType": mime, "text": text }] });
         // ADR-020: a resource carries mail text like a tool result, so it is marked the same way.
@@ -722,6 +725,7 @@ async fn route(ctx: &ToolContext, call: &Call) -> Option<ToolResult> {
         };
     }
     chain!(
+        apps,
         search_v2,
         contact_lists,
         filing,

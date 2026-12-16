@@ -179,6 +179,8 @@ impl ToolDispatcher for ToolLayer {
     fn extensions(&self) -> ExtensionCapabilities {
         let mut extensions = ExtensionCapabilities::new();
         extensions.insert(mail_events::EXTENSION_ID.into(), JsonObject::new());
+        // MCP Apps (docs/mcp-apps.md): an empty settings object says the server offers UI resources.
+        extensions.insert(pmb_tools::apps::UI_EXTENSION.into(), JsonObject::new());
         extensions
     }
 

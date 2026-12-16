@@ -32,5 +32,6 @@ Goal: one Rust binary with feature parity with `proton-mail-bridge-client` 2.22.
 | AI-decided filing: dry-run by default, approval, one undo | 014 | `crates/tools/src/filing.rs` | `get_filing_candidates`, `file_emails` |
 | Warm Bridge sessions, persisted change-invalidated label cache, label lookup pool | 015 | `crates/mail/src/simple_imap/labels.rs` | — |
 | Mail text marked as untrusted (per-call boundaries, datamarks), markers stripped from arguments, copy/recipient gate, LLMail-Inject detection corpus; `PROTONMAIL_UNTRUSTED_MARKING=false` turns marking off | 020 | `pmb_core::untrusted`, `crates/tools/src/dispatch.rs`, `crates/core/tests/fixtures/injection` | — |
+| Mail inside Claude (MCP Apps): mailbox list and message viewer, server-side sanitizing, remote images on request, buttons and comments that hand work to Claude | 024 | `crates/tools/src/apps.rs`, `crates/tools/src/apps/mail.html`, `pmb_core::mail_view` | `show_mailbox`, `show_email`, `get_email_excerpt`, `get_email_view` and `prepare_chat_message` (app only) |
 
 Extension tools are defined in `crates/tools/src/tools_ext/*.json`, listed after the reference's 129, and reachable from the CLI through `proton-mail-mcp tool <name>`.

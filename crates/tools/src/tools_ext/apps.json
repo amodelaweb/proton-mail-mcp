@@ -1,0 +1,257 @@
+[
+  {
+    "name": "show_email",
+    "title": "Show email",
+    "description": "Show one email to the user. In clients that support MCP Apps (Claude, Claude Desktop) it opens in an interactive viewer: sender, recipients, date, labels, attachments, and the HTML body with its embedded images (remote images stay blocked until the user loads them), with reply, forward, archive, move, label, star and trash buttons that call this server's tools. Use it only when the user wants to see an email; to read one for yourself (to answer, summarize or act on it) use get_email_by_id. Every client also gets the message as get_email_by_id returns it (body capped at maxBodyLength).",
+    "annotations": {
+      "readOnlyHint": true
+    },
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "emailId": {
+          "type": "string",
+          "description": "Composite email id from previous tool output."
+        },
+        "maxBodyLength": {
+          "type": "number",
+          "description": "Truncate the body returned as text at this many characters (1-50000, default 20000; cut further if the result would be too large for the viewer). The viewer always shows the whole message."
+        }
+      },
+      "required": [
+        "emailId"
+      ]
+    },
+    "_meta": {
+      "ui": {
+        "resourceUri": "ui://proton-mail-mcp/mail.html"
+      },
+      "ui/resourceUri": "ui://proton-mail-mcp/mail.html"
+    }
+  },
+  {
+    "name": "show_mailbox",
+    "title": "Show mailbox",
+    "description": "Show a list of emails to the user. In clients that support MCP Apps it opens as an interactive mailbox: sender, subject, snippet, date, unread, starred and attachment markers; clicking a message opens it in the viewer, and reply, forward, archive, move, label, mark read/unread, star and trash work on one or several selected messages by calling this server's tools. Without a search filter it lists the newest mail of a folder (INBOX by default) from the server; with any filter (query, from, to, subject, label, senderDomain, isRead, isStarred, hasAttachment, dateFrom, dateTo) it searches the local index like search_indexed_emails. With watchId it shows a mail watch's matches. Use it only when the user wants to see their inbox, a folder or the emails matching something; to find or read mail for yourself use get_emails, search_mail or search_indexed_emails.",
+    "annotations": {
+      "readOnlyHint": true
+    },
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "account": {
+          "type": "string",
+          "description": "Account address or slug (see list_accounts). Omit for every configured account."
+        },
+        "folder": {
+          "type": "string",
+          "description": "Folder to list (default INBOX when no filter is given), or folder filter of a search."
+        },
+        "query": {
+          "type": "string",
+          "description": "Free-text search over the local index."
+        },
+        "from": {
+          "type": "string",
+          "description": "Sender filter."
+        },
+        "to": {
+          "type": "string",
+          "description": "Recipient filter."
+        },
+        "subject": {
+          "type": "string",
+          "description": "Subject filter."
+        },
+        "label": {
+          "type": "string",
+          "description": "Folder or label filter."
+        },
+        "senderDomain": {
+          "type": "string",
+          "description": "Sender domain filter, e.g. example.com."
+        },
+        "isRead": {
+          "type": "boolean",
+          "description": "Only read (true) or unread (false) messages."
+        },
+        "isStarred": {
+          "type": "boolean",
+          "description": "Only starred (true) or unstarred (false) messages."
+        },
+        "hasAttachment": {
+          "type": "boolean",
+          "description": "Only messages with (true) or without (false) attachments."
+        },
+        "dateFrom": {
+          "type": "string",
+          "description": "Earliest date, ISO 8601."
+        },
+        "dateTo": {
+          "type": "string",
+          "description": "Latest date, ISO 8601."
+        },
+        "limit": {
+          "type": "number",
+          "description": "How many messages (1-100, default 25)."
+        },
+        "offset": {
+          "type": "number",
+          "description": "Messages to skip when listing a folder without filters (paging)."
+        },
+        "watchId": {
+          "type": "string",
+          "description": "Show the matches of a mail watch (id or name from list_mail_watches): its filters over mail that arrived after it was created. Other filters are then ignored."
+        }
+      }
+    },
+    "_meta": {
+      "ui": {
+        "resourceUri": "ui://proton-mail-mcp/mail.html"
+      },
+      "ui/resourceUri": "ui://proton-mail-mcp/mail.html"
+    }
+  },
+  {
+    "name": "get_email_view",
+    "title": "Email view (mail app)",
+    "description": "Used by the mail app of show_email and show_mailbox, not by the model: one message as the viewer renders it, its HTML sanitized into a self-contained document (no script, form or network access; embedded images as data: URLs; remote images blank unless loadRemoteImages, then fetched by this server from public addresses only), its links as numbered references, its attachments and what the session may do with it.",
+    "annotations": {
+      "readOnlyHint": true
+    },
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "emailId": {
+          "type": "string",
+          "description": "Composite email id."
+        },
+        "loadRemoteImages": {
+          "type": "boolean",
+          "description": "Fetch the message's remote images (this tells their senders the message was opened).",
+          "default": false
+        }
+      },
+      "required": [
+        "emailId"
+      ]
+    },
+    "_meta": {
+      "ui": {
+        "resourceUri": "ui://proton-mail-mcp/mail.html",
+        "visibility": [
+          "app"
+        ]
+      },
+      "ui/resourceUri": "ui://proton-mail-mcp/mail.html"
+    }
+  },
+  {
+    "name": "get_email_excerpt",
+    "title": "Email excerpt",
+    "description": "Read the part of an email the user pointed at in the mail app (show_email): characters start to end of the email's text, as a comment or button in the app referenced them with their checksum. For the whole message use get_email_by_id.",
+    "annotations": {
+      "readOnlyHint": true
+    },
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "emailId": {
+          "type": "string",
+          "description": "Composite email id from the reference."
+        },
+        "start": {
+          "type": "number",
+          "description": "First character (counted from 0 in Unicode characters)."
+        },
+        "end": {
+          "type": "number",
+          "description": "Character after the last one."
+        },
+        "checksum": {
+          "type": "string",
+          "description": "The 8-hex-digit checksum given with the reference."
+        }
+      },
+      "required": [
+        "emailId",
+        "start",
+        "end",
+        "checksum"
+      ]
+    }
+  },
+  {
+    "name": "prepare_chat_message",
+    "title": "Chat message (mail app)",
+    "description": "Used by the mail app, not by the model: builds the text of a message the user sends to the chat from a button or a comment, from fixed wording, the user's own instruction and email/attachment/excerpt references only.",
+    "annotations": {
+      "readOnlyHint": true
+    },
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "action": {
+          "type": "string",
+          "enum": [
+            "summarize",
+            "reply",
+            "actions",
+            "file",
+            "unsubscribe",
+            "related",
+            "phishing",
+            "explain_attachment",
+            "explain_image",
+            "comment",
+            "context"
+          ],
+          "description": "A button, a comment, or the open/selected emails as context."
+        },
+        "emailIds": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "The referenced emails (1-50)."
+        },
+        "attachmentId": {
+          "type": "string",
+          "description": "An attachment or embedded image of the one email."
+        },
+        "selection": {
+          "type": "object",
+          "properties": {
+            "start": {
+              "type": "number"
+            },
+            "end": {
+              "type": "number"
+            },
+            "checksum": {
+              "type": "string"
+            }
+          },
+          "description": "A character range of the one email's text, with its checksum."
+        },
+        "instruction": {
+          "type": "string",
+          "description": "The user's own words (comment; at most 2000 characters)."
+        }
+      },
+      "required": [
+        "action",
+        "emailIds"
+      ]
+    },
+    "_meta": {
+      "ui": {
+        "resourceUri": "ui://proton-mail-mcp/mail.html",
+        "visibility": [
+          "app"
+        ]
+      },
+      "ui/resourceUri": "ui://proton-mail-mcp/mail.html"
+    }
+  }
+]

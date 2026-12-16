@@ -272,7 +272,7 @@ const DEPTH_GATE: usize = 1000;
 
 // Over ammonia's own output, where every element is closed and every "<" in text is escaped: elements nested deeper
 // than the limit are unwrapped (their text stays) and an image without a source is dropped.
-fn limit_nesting(html: &str) -> String {
+pub(crate) fn limit_nesting(html: &str) -> String {
     let mut out = String::with_capacity(html.len());
     let mut open: Vec<bool> = Vec::new();
     let mut last = 0;
