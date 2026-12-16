@@ -1601,7 +1601,7 @@ async fn mail_events_are_polled_and_streamed_over_http() {
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
     let event = seen("notifications/events/event").expect("events/event");
-    assert_eq!(event["params"]["data"]["subject"], "Budget");
+    assert_eq!(marked_text(&event["params"]["data"]["subject"]), "Budget");
     streaming.abort();
 
     let polled = request(
@@ -1611,4 +1611,11 @@ async fn mail_events_are_polled_and_streamed_over_http() {
     .await;
     assert_eq!(polled["events"][0]["eventId"], event["params"]["eventId"]);
     client.cancel().await.unwrap();
+}
+
+/// A subject the server marked as untrusted mail text (ADR-020, on by default), with the marks taken out.
+fn marked_text(value: &serde_json::Value) -> String {
+    let text = value.as_str().unwrap();
+    assert!(text.starts_with(pmb_core::untrusted::BEGIN), "{text}");
+    pmb_core::untrusted::strip(text).0.into_owned()
 }

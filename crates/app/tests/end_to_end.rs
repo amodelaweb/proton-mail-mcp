@@ -262,7 +262,7 @@ async fn a_watch_match_reaches_only_the_subscribed_stdio_session() {
         }
         assert!(listening.notified(), "{:?}", listening.seen);
         let events = listening.call("get_events", json!({ "types": ["watch"] }));
-        assert_eq!(events["events"][0]["subject"], "Budget");
+        assert_eq!(marked_text(&events["events"][0]["subject"]), "Budget");
         let _ = acting.request("ping", json!({}));
         assert!(!acting.notified(), "{:?}", acting.seen);
     });
@@ -339,7 +339,7 @@ async fn mail_events_are_listed_polled_and_streamed_over_stdio() {
             ),
         );
         let event = server.wait_for(for_stream("notifications/events/event"));
-        assert_eq!(event["params"]["data"]["subject"], "Budget");
+        assert_eq!(marked_text(&event["params"]["data"]["subject"]), "Budget");
         let beat = server.wait_for(for_stream("notifications/events/heartbeat"));
         assert!(beat["params"]["cursor"].is_string());
 
@@ -364,4 +364,11 @@ async fn mail_events_are_listed_polled_and_streamed_over_stdio() {
         );
         assert_eq!(missing["error"]["code"], -32023, "{missing}");
     });
+}
+
+/// A subject the server marked as untrusted mail text (ADR-020, on by default), with the marks taken out.
+fn marked_text(value: &serde_json::Value) -> String {
+    let text = value.as_str().unwrap();
+    assert!(text.starts_with(pmb_core::untrusted::BEGIN), "{text}");
+    pmb_core::untrusted::strip(text).0.into_owned()
 }
