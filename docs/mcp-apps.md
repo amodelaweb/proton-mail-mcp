@@ -39,6 +39,11 @@ Claude calls one of two tools (`get_email_excerpt`, below, reads a passage you c
 | `show_mailbox` | A list | Without filters, the newest mail of a folder (`INBOX` by default), read from Bridge. With any of `query`, `from`, `to`, `subject`, `label`, `senderDomain`, `isRead`, `isStarred`, `hasAttachment`, `dateFrom` or `dateTo`, a search of the local index, like `search_indexed_emails`. Up to 100 messages; "Load more" pages. With `watchId`, the matches of a [mail watch](mail-watches.md): its filters over mail that arrived after it was created. |
 | `show_email` | One message | What `get_email_by_id` returns. The model reads the body capped at 20,000 characters (`maxBodyLength`); the viewer shows all of it. |
 
+Claude picks: `show_*` only when you want to see mail. To answer, summarize or act on mail it reads with
+`get_email_by_id`, `get_emails` or a search, which never render. A shown result stays under 100,000 characters
+(Claude does not render one over about 150,000): the model's copy of a long body is cut, and a long list keeps
+its last rows for "Load more".
+
 In the list:
 
 - Click a message, or press Enter, to open it.
@@ -145,9 +150,12 @@ subject, a sender's name, a passage or an image's alt text went into it, a sende
 So the app never builds that text itself:
 
 - The server's app-only tool `prepare_chat_message` builds it from three things only: the fixed wording above,
-  your own instruction (at most 2,000 characters), and references the server minted.
+  your own instruction (cut to 2,000 characters), and references the server minted.
 - References are email ids, attachment ids, and a character range with its checksum. The tool refuses ids with a
   backtick or a line break, unknown actions, and malformed ranges.
+- The text meets Claude's limits for `ui/message`: one non-blank text block, at most 8,000 characters, at most
+  3 line breaks in a row, and no invisible characters. Your instruction is cleaned and cut to fit; a reference to
+  too many emails is refused. A message is sent once, on your click, and never retried.
 - The app posts the text unchanged. The context it sends with `ui/update-model-context` is built the same way.
 - Claude then reads the referenced mail through the ordinary tools, where it arrives marked as untrusted.
 - A test fills every field of a message with injection payloads (sender name, subject, body, attachment name, alt
@@ -160,6 +168,7 @@ strips the untrusted-text markers before it displays text, so you read the messa
 
 ## For client and server developers
 
+- **Tool `_meta`.** UI tools carry `ui.resourceUri` and the flat `ui/resourceUri` that older hosts read.
 - **Advertisement.** The server declares `capabilities.extensions["io.modelcontextprotocol/ui"] = {}`.
 - **Client support.** A client supports the extension when its capabilities list `text/html;profile=mcp-app`
   under that key. The server reads them from the request's `_meta` on 2026-07-28 and from `initialize` before

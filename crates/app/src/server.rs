@@ -130,6 +130,7 @@ pub fn tools_for_client(toolset: Toolset, supports_ui: bool) -> Vec<rmcp::model:
         for tool in &mut tools {
             if let Some(meta) = tool.meta.as_mut() {
                 meta.remove("ui");
+                meta.remove("ui/resourceUri");
                 if meta.is_empty() {
                     tool.meta = None;
                 }

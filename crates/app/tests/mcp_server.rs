@@ -303,6 +303,11 @@ fn the_mail_app_is_linked_only_for_a_client_that_renders_mcp_apps() {
             "{name}"
         );
     }
+    // The flat key older hosts read, as Claude's helper writes it.
+    assert_eq!(
+        tool(&tools, "show_email").unwrap()["_meta"]["ui/resourceUri"],
+        "ui://proton-mail-mcp/mail.html"
+    );
     assert_eq!(
         tool(&tools, "get_email_view").unwrap()["_meta"]["ui"]["visibility"],
         json!(["app"])

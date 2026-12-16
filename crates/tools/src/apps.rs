@@ -47,6 +47,15 @@ const REMOTE_IMAGES_TIMEOUT: Duration = Duration::from_secs(15);
 const MAX_REDIRECTS: usize = 3;
 // What the model reads of a shown message; the app shows the whole body from get_email_view.
 const SHOWN_BODY_CHARS: u64 = 20_000;
+const MAX_SHOWN_BODY_CHARS: u64 = 50_000;
+/// Largest show_* result, before untrusted-text marking adds its boundaries: Claude does not hydrate the view of a
+/// result over about 150,000 characters (it hands the result to its code sandbox as a file instead).
+pub const MAX_SHOWN_RESULT_CHARS: usize = 100_000;
+const MAX_PREVIEW_CHARS: usize = 300;
+
+fn result_chars(result: &Value) -> usize {
+    serde_json::to_string(result).map_or(0, |text| text.chars().count())
+}
 
 pub async fn handle(ctx: &ToolContext, call: &Call) -> Option<ToolResult> {
     match call.name.as_str() {
@@ -91,12 +100,20 @@ fn policy(ctx: &ToolContext) -> Value {
 async fn show_email(ctx: &ToolContext, args: &Args) -> ToolResult {
     let mut read = Map::new();
     read.insert("emailId".into(), json!(require_string(args, "emailId")?));
-    let cap = optional_integer(args.get("maxBodyLength"), 1, 500_000)?
-        .map_or(SHOWN_BODY_CHARS, |n| n as u64);
-    read.insert("maxBodyLength".into(), json!(cap));
-    crate::reading::handle(ctx, &Call::new("get_email_by_id", read))
-        .await
-        .unwrap_or_else(|| Err(ToolError::message("get_email_by_id is not routed")))
+    let mut cap = optional_integer(args.get("maxBodyLength"), 1, 500_000)?
+        .map_or(SHOWN_BODY_CHARS, |n| n as u64)
+        .min(MAX_SHOWN_BODY_CHARS);
+    loop {
+        read.insert("maxBodyLength".into(), json!(cap));
+        let result = crate::reading::handle(ctx, &Call::new("get_email_by_id", read.clone()))
+            .await
+            .unwrap_or_else(|| Err(ToolError::message("get_email_by_id is not routed")))?;
+        // Headers and the security block are small; a body that still does not fit is cut further.
+        if result_chars(&result) <= MAX_SHOWN_RESULT_CHARS || cap <= 1_000 {
+            return Ok(result);
+        }
+        cap /= 2;
+    }
 }
 
 fn address(value: &EmailAddress) -> Value {
@@ -116,7 +133,7 @@ fn row(email: &Value) -> Value {
         "subject": pick("subject"),
         "from": from,
         "date": email.get("date").or_else(|| email.get("internalDate")).cloned().unwrap_or(Value::Null),
-        "preview": pick("preview"),
+        "preview": email.get("preview").and_then(Value::as_str).map(|text| text.chars().take(MAX_PREVIEW_CHARS).collect::<String>()),
         "isRead": pick("isRead"),
         "isStarred": pick("isStarred"),
         "hasAttachments": pick("hasAttachments"),
@@ -208,15 +225,28 @@ async fn show_mailbox(ctx: &ToolContext, args: &Args) -> ToolResult {
             ))
         })
         .collect();
-    let output = json!({
-        VIEW_KEY: VIEW_VALUE,
-        "mailbox": { "source": tool, "filters": filters, "limit": limit },
-        "returned": emails.len(),
-        "hasMore": found.get("hasMore").cloned().unwrap_or(json!(false)),
-        "emails": emails,
-        "policy": policy(ctx),
-    });
-    Ok(create_text_result(&output, false, &sources))
+    let mut emails = emails;
+    let mut sources = sources;
+    let mut has_more = found.get("hasMore").cloned().unwrap_or(json!(false));
+    loop {
+        let output = json!({
+            VIEW_KEY: VIEW_VALUE,
+            "mailbox": { "source": tool, "filters": filters, "limit": limit },
+            "returned": emails.len(),
+            "hasMore": has_more,
+            "emails": emails,
+            "policy": policy(ctx),
+        });
+        let result = create_text_result(&output, false, &sources);
+        // Too big for the host to show: the last rows wait for "Load more".
+        if result_chars(&result) <= MAX_SHOWN_RESULT_CHARS || emails.is_empty() {
+            return Ok(result);
+        }
+        let keep = emails.len() * 3 / 4;
+        emails.truncate(keep);
+        sources.truncate(keep);
+        has_more = json!(true);
+    }
 }
 
 fn attachment_json(attachment: &EmailAttachmentSummary) -> Value {
@@ -332,15 +362,55 @@ pub const PROMPTS: &[(&str, &str)] = &[
     ("explain_attachment", "Explain this attachment."),
     ("explain_image", "Explain this image."),
 ];
-/// Longest instruction a comment carries.
+/// Longest instruction a comment carries; a longer one is cut.
 pub const MAX_INSTRUCTION_CHARS: usize = 2000;
+/// What Claude accepts in one `ui/message`: at most this many characters, no more than 3 line breaks in a row, no
+/// invisible characters, no blank block.
+pub const MAX_CHAT_MESSAGE_CHARS: usize = 8000;
+
+// Format and other invisible characters (zero-width, bidi controls, variation selectors, tags, fillers).
+fn is_invisible(c: char) -> bool {
+    matches!(c,
+        '\u{00AD}' | '\u{034F}' | '\u{061C}' | '\u{115F}' | '\u{1160}' | '\u{17B4}' | '\u{17B5}'
+        | '\u{180B}'..='\u{180F}' | '\u{200B}'..='\u{200F}' | '\u{202A}'..='\u{202E}' | '\u{2060}'..='\u{206F}'
+        | '\u{3164}' | '\u{FE00}'..='\u{FE0F}' | '\u{FEFF}' | '\u{FFA0}' | '\u{FFF0}'..='\u{FFF8}'
+        | '\u{1D173}'..='\u{1D17A}' | '\u{E0000}'..='\u{E0FFF}')
+}
+
+/// The user's instruction as Claude accepts it in a message: invisible characters and other controls removed
+/// (line breaks and tabs kept), at most 3 line breaks in a row, trimmed and cut to `MAX_INSTRUCTION_CHARS`.
+fn chat_text(raw: &str) -> String {
+    let visible: String = raw
+        .replace("\r\n", "\n")
+        .chars()
+        .filter(|&c| !is_invisible(c) && (!c.is_control() || c == '\n' || c == '\t'))
+        .collect();
+    let mut out = String::new();
+    let mut breaks = 0;
+    for c in visible.trim().chars() {
+        breaks = if c == '\n' { breaks + 1 } else { 0 };
+        if breaks <= 3 {
+            out.push(c);
+        }
+    }
+    out.chars()
+        .take(MAX_INSTRUCTION_CHARS)
+        .collect::<String>()
+        .trim_end()
+        .to_owned()
+}
 const MAX_REFERENCED_EMAILS: usize = 50;
 
 // An id the server minted ("FOLDER::UID::...", "<slug>::..."): printed in backticks, so it may hold neither a
 // backtick nor a line break, and it is short. Ids name the user's own folders; nothing in them comes from a sender.
 fn reference_id(value: &Value, what: &str) -> ToolResult<String> {
     let id = value.as_str().unwrap_or_default();
-    if id.is_empty() || id.chars().count() > 300 || id.chars().any(|c| c == '`' || c.is_control()) {
+    if id.is_empty()
+        || id.chars().count() > 300
+        || id
+            .chars()
+            .any(|c| c == '`' || c.is_control() || is_invisible(c))
+    {
         return Err(ToolError::invalid_params(format!(
             "{what} is not an id this server gave out."
         )));
@@ -401,17 +471,8 @@ fn prepare_chat_message(args: &Args) -> ToolResult {
     let instruction = args
         .get("instruction")
         .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|text| !text.is_empty())
-        .map(str::to_owned);
-    if instruction
-        .as_ref()
-        .is_some_and(|text| text.chars().count() > MAX_INSTRUCTION_CHARS)
-    {
-        return Err(ToolError::invalid_params(format!(
-            "instruction is longer than {MAX_INSTRUCTION_CHARS} characters."
-        )));
-    }
+        .map(chat_text)
+        .filter(|text| !text.is_empty());
     let plural = ids.len() > 1;
     let reference = match (&selection, &attachment) {
         (Some((start, end, checksum)), _) => format!(
@@ -455,6 +516,12 @@ fn prepare_chat_message(args: &Args) -> ToolResult {
             format!("{request}\n\n{reference}")
         }
     };
+    // Claude's limit for a ui/message (and so for the context, built the same way).
+    if text.chars().count() > MAX_CHAT_MESSAGE_CHARS {
+        return Err(ToolError::invalid_params(format!(
+            "The message would be longer than {MAX_CHAT_MESSAGE_CHARS} characters: reference fewer emails."
+        )));
+    }
     Ok(json!({
         "content": [{ "type": "text", "text": "Prepared the message for the chat." }],
         "structuredContent": { VIEW_KEY: VIEW_VALUE, "text": text },

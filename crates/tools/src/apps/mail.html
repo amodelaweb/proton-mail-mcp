@@ -612,6 +612,7 @@ async function prepared(args) {
 async function postToChat(args) {
   try {
     const text = await prepared(args);
+    // Sent once, on the user's click; never retried.
     const result = await request("ui/message", { role: "user", content: [{ type: "text", text }] });
     if (result && result.isError) throw new Error("Claude did not accept the message.");
     say("Sent to Claude.");
@@ -624,7 +625,7 @@ async function updateContext(ids) {
   if (!ids.length || key === contextKey) return;
   contextKey = key;
   try {
-    const text = await prepared({ action: "context", emailIds: ids.slice(0, 50) });
+    const text = await prepared({ action: "context", emailIds: ids.slice(0, 20) });
     await request("ui/update-model-context", { content: [{ type: "text", text }] });
   } catch { /* a host without model context still works */ }
 }

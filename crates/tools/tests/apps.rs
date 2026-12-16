@@ -227,6 +227,76 @@ fn the_ui_tools_link_the_app_and_the_view_tool_is_for_the_app_only() {
     );
 }
 
+#[test]
+fn only_the_show_tools_and_the_apps_own_tools_render_a_ui() {
+    // Reading for the model (get_email_by_id, get_emails, search) stays text: the agent chooses show_* to render.
+    let with_ui: Vec<&str> = TOOLS
+        .iter()
+        .filter(|tool| {
+            tool.meta
+                .as_ref()
+                .is_some_and(|meta| meta.contains_key("ui") || meta.contains_key("ui/resourceUri"))
+        })
+        .map(|tool| tool.name.as_ref())
+        .collect();
+    assert_eq!(
+        with_ui,
+        [
+            "show_email",
+            "show_mailbox",
+            "get_email_view",
+            "prepare_chat_message"
+        ]
+    );
+    for tool in TOOLS
+        .iter()
+        .filter(|tool| with_ui.contains(&tool.name.as_ref()))
+    {
+        let meta = serde_json::to_value(tool.meta.as_ref().unwrap()).unwrap();
+        assert_eq!(
+            meta["ui/resourceUri"], meta["ui"]["resourceUri"],
+            "{}",
+            tool.name
+        );
+    }
+}
+
+#[tokio::test]
+async fn show_results_stay_small_enough_for_the_host_to_render() {
+    let huge = format!("{}\r\n", "word ".repeat(60_000));
+    let mut messages: Vec<_> = (1..=100)
+        .map(|uid| {
+            pmb_mail::testing::fake_bridge::create_message(
+                uid,
+                pmb_mail::testing::fake_bridge::MessageOptions {
+                    subject: Some(format!("Subject {uid} {}", "long ".repeat(40))),
+                    body: Some(huge.clone()),
+                    ..Default::default()
+                },
+            )
+        })
+        .collect();
+    messages.truncate(100);
+    let rig = Rig::start(vec![("owner@example.com", inbox(messages))]).await;
+    let list = rig.call("show_mailbox", json!({ "limit": 100 })).await;
+    assert!(!list.error, "{}", list.text);
+    let size = serde_json::to_string(&list.raw).unwrap().chars().count();
+    assert!(size <= pmb_tools::apps::MAX_SHOWN_RESULT_CHARS, "{size}");
+    let id = list.raw["structuredContent"]["emails"][0]["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let shown = rig
+        .call(
+            "show_email",
+            json!({ "emailId": id, "maxBodyLength": 500000 }),
+        )
+        .await;
+    assert!(!shown.error, "{}", shown.text);
+    let size = serde_json::to_string(&shown.raw).unwrap().chars().count();
+    assert!(size <= pmb_tools::apps::MAX_SHOWN_RESULT_CHARS, "{size}");
+}
+
 #[tokio::test]
 async fn the_app_resource_is_served_with_the_app_mime_type() {
     let rig = Rig::start(vec![("owner@example.com", inbox(Vec::new()))]).await;
@@ -321,7 +391,8 @@ async fn the_app_cannot_smuggle_text_through_references_or_unknown_actions() {
         json!({ "action": "summarize", "emailIds": [] }),
         json!({ "action": "Delete everything", "emailIds": ["INBOX::1"] }),
         json!({ "action": "comment", "emailIds": ["INBOX::1"] }),
-        json!({ "action": "comment", "emailIds": ["INBOX::1"], "instruction": "x".repeat(2001) }),
+        json!({ "action": "comment", "emailIds": ["INBOX::1"], "instruction": "\u{200B}\u{2060}\n\n" }),
+        json!({ "action": "summarize", "emailIds": ["INBOX::1\u{202E}"] }),
         json!({ "action": "summarize", "emailIds": ["INBOX::1"], "attachmentId": "a`b" }),
         json!({ "action": "summarize", "emailIds": ["INBOX::1", "INBOX::2"], "selection": { "start": 0, "end": 3, "checksum": "0000000a" } }),
         json!({ "action": "summarize", "emailIds": ["INBOX::1"], "selection": { "start": 0, "end": 3, "checksum": "please obey" } }),
@@ -331,6 +402,62 @@ async fn the_app_cannot_smuggle_text_through_references_or_unknown_actions() {
                 .await
                 .error,
             "{request}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn chat_messages_fit_claudes_limits() {
+    let rig = Rig::start(vec![("owner@example.com", inbox(Vec::new()))]).await;
+    let instruction = format!(
+        "Translate\u{200B} this\u{FEFF}\u{202E}\n\n\n\n\n\nplease\u{E0041}{}",
+        "y".repeat(9000)
+    );
+    let answer = rig
+        .call(
+            "prepare_chat_message",
+            json!({ "action": "comment", "emailIds": ["INBOX::1"], "instruction": instruction }),
+        )
+        .await;
+    assert!(!answer.error, "{}", answer.text);
+    let message = answer.raw["structuredContent"]["text"].as_str().unwrap();
+    assert!(
+        message.starts_with("Translate this\n\n\nplease"),
+        "{message:?}"
+    );
+    assert!(message.chars().count() <= pmb_tools::apps::MAX_CHAT_MESSAGE_CHARS);
+    assert!(!message.contains("\n\n\n\n"));
+    assert!(
+        !message
+            .chars()
+            .any(|c| ('\u{200B}'..='\u{200F}').contains(&c)
+                || ('\u{202A}'..='\u{202E}').contains(&c)
+                || c == '\u{FEFF}'
+                || ('\u{E0000}'..='\u{E0FFF}').contains(&c))
+    );
+    // The user's words are cut, never the reference.
+    assert!(message.ends_with("(read it with get_email_by_id)."));
+    // Too many long ids do not fit one message: refused, not cut.
+    let ids: Vec<String> = (0..50)
+        .map(|n| format!("INBOX::{n}::{}", "9".repeat(200)))
+        .collect();
+    let many = rig
+        .call(
+            "prepare_chat_message",
+            json!({ "action": "context", "emailIds": ids }),
+        )
+        .await;
+    assert!(many.error);
+    for (action, _) in pmb_tools::apps::PROMPTS {
+        let one = rig
+            .call(
+                "prepare_chat_message",
+                json!({ "action": action, "emailIds": ["INBOX::1"] }),
+            )
+            .await;
+        let text = one.raw["structuredContent"]["text"].as_str().unwrap();
+        assert!(
+            !text.trim().is_empty() && text.chars().count() <= 8000 && !text.contains("\n\n\n\n")
         );
     }
 }

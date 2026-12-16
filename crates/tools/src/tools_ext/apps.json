@@ -2,7 +2,7 @@
   {
     "name": "show_email",
     "title": "Show email",
-    "description": "Show one email to the user. In clients that support MCP Apps (Claude, Claude Desktop) it opens in an interactive viewer: sender, recipients, date, labels, attachments, and the HTML body with its embedded images (remote images stay blocked until the user loads them), with reply, forward, archive, move, label, star and trash buttons that call this server's tools. Use it when the user asks to see, open or show an email. Every client also gets the message as get_email_by_id returns it (body capped at maxBodyLength).",
+    "description": "Show one email to the user. In clients that support MCP Apps (Claude, Claude Desktop) it opens in an interactive viewer: sender, recipients, date, labels, attachments, and the HTML body with its embedded images (remote images stay blocked until the user loads them), with reply, forward, archive, move, label, star and trash buttons that call this server's tools. Use it only when the user wants to see an email; to read one for yourself (to answer, summarize or act on it) use get_email_by_id. Every client also gets the message as get_email_by_id returns it (body capped at maxBodyLength).",
     "annotations": {
       "readOnlyHint": true
     },
@@ -15,7 +15,7 @@
         },
         "maxBodyLength": {
           "type": "number",
-          "description": "Truncate the body returned as text at this many characters (1-500000, default 20000). The viewer always shows the whole message."
+          "description": "Truncate the body returned as text at this many characters (1-50000, default 20000; cut further if the result would be too large for the viewer). The viewer always shows the whole message."
         }
       },
       "required": [
@@ -25,13 +25,14 @@
     "_meta": {
       "ui": {
         "resourceUri": "ui://proton-mail-mcp/mail.html"
-      }
+      },
+      "ui/resourceUri": "ui://proton-mail-mcp/mail.html"
     }
   },
   {
     "name": "show_mailbox",
     "title": "Show mailbox",
-    "description": "Show a list of emails to the user. In clients that support MCP Apps it opens as an interactive mailbox: sender, subject, snippet, date, unread, starred and attachment markers; clicking a message opens it in the viewer, and reply, forward, archive, move, label, mark read/unread, star and trash work on one or several selected messages by calling this server's tools. Without a search filter it lists the newest mail of a folder (INBOX by default) from the server; with any filter (query, from, to, subject, label, senderDomain, isRead, isStarred, hasAttachment, dateFrom, dateTo) it searches the local index like search_indexed_emails. With watchId it shows a mail watch's matches. Use it when the user asks to see their inbox, a folder or the emails matching something.",
+    "description": "Show a list of emails to the user. In clients that support MCP Apps it opens as an interactive mailbox: sender, subject, snippet, date, unread, starred and attachment markers; clicking a message opens it in the viewer, and reply, forward, archive, move, label, mark read/unread, star and trash work on one or several selected messages by calling this server's tools. Without a search filter it lists the newest mail of a folder (INBOX by default) from the server; with any filter (query, from, to, subject, label, senderDomain, isRead, isStarred, hasAttachment, dateFrom, dateTo) it searches the local index like search_indexed_emails. With watchId it shows a mail watch's matches. Use it only when the user wants to see their inbox, a folder or the emails matching something; to find or read mail for yourself use get_emails, search_mail or search_indexed_emails.",
     "annotations": {
       "readOnlyHint": true
     },
@@ -107,7 +108,8 @@
     "_meta": {
       "ui": {
         "resourceUri": "ui://proton-mail-mcp/mail.html"
-      }
+      },
+      "ui/resourceUri": "ui://proton-mail-mcp/mail.html"
     }
   },
   {
@@ -140,7 +142,8 @@
         "visibility": [
           "app"
         ]
-      }
+      },
+      "ui/resourceUri": "ui://proton-mail-mcp/mail.html"
     }
   },
   {
@@ -247,7 +250,8 @@
         "visibility": [
           "app"
         ]
-      }
+      },
+      "ui/resourceUri": "ui://proton-mail-mcp/mail.html"
     }
   }
 ]
