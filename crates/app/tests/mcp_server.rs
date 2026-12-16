@@ -67,6 +67,27 @@ impl Server {
         }
     }
 
+    /// A 2026-07-28 request: no handshake, the version and the client's capabilities in its own `_meta`.
+    fn modern(&mut self, version: &str, method: &str, mut params: Value) -> Value {
+        params["_meta"] = json!({
+            "io.modelcontextprotocol/protocolVersion": version,
+            "io.modelcontextprotocol/clientCapabilities": {},
+            "io.modelcontextprotocol/clientInfo": { "name": "surface-test", "version": "0" },
+        });
+        self.request(method, params)
+    }
+
+    /// The next message without an id answering a request of ours that satisfies `wanted`.
+    fn notification(&mut self, wanted: impl Fn(&Value) -> bool) -> Value {
+        loop {
+            let line = self.lines.recv_timeout(Duration::from_secs(20)).unwrap();
+            let message: Value = serde_json::from_str(&line).unwrap();
+            if wanted(&message) {
+                return message;
+            }
+        }
+    }
+
     fn request(&mut self, method: &str, params: Value) -> Value {
         self.try_request(method, params)
             .unwrap_or_else(|| panic!("no answer to {method}"))
@@ -269,6 +290,126 @@ fn protocol_versions_are_negotiated_like_the_reference() {
             "{asked}"
         );
     }
+}
+
+#[test]
+fn every_older_revision_still_gets_its_handshake() {
+    let home = tempfile::tempdir().unwrap();
+    let creds = credentials(home.path());
+    let env: Vec<(&str, &str)> = creds.iter().map(|(k, v)| (*k, v.as_str())).collect();
+    for version in ["2024-11-05", "2025-03-26", "2025-06-18", "2025-11-25"] {
+        let mut server = Server::start(&mut command(MCP_BIN, home.path(), &env));
+        assert_eq!(
+            server.initialize(version)["result"]["protocolVersion"],
+            version
+        );
+        // A session's results keep the shape of its revision.
+        let tools = server.request("tools/list", json!({}));
+        assert!(tools["result"]["tools"].is_array(), "{version}");
+        assert!(tools["result"].get("resultType").is_none(), "{version}");
+    }
+}
+
+/// ADR-023: the same process answers 2026-07-28 per request, with the surface of the handshake.
+#[test]
+fn the_2026_07_28_revision_is_served_per_request() {
+    let home = tempfile::tempdir().unwrap();
+    let creds = credentials(home.path());
+    let env: Vec<(&str, &str)> = creds.iter().map(|(k, v)| (*k, v.as_str())).collect();
+    let mut legacy = Server::start(&mut command(MCP_BIN, home.path(), &env));
+    let initialize = legacy.initialize("2025-11-25");
+    let mut server = Server::start(&mut command(MCP_BIN, home.path(), &env));
+    let discover = server.modern("2026-07-28", "server/discover", json!({}))["result"].clone();
+    assert_eq!(discover["resultType"], "complete");
+    assert_eq!(
+        discover["supportedVersions"],
+        json!([
+            "2024-11-05",
+            "2025-03-26",
+            "2025-06-18",
+            "2025-11-25",
+            "2026-07-28"
+        ])
+    );
+    assert_eq!(
+        discover["capabilities"],
+        initialize["result"]["capabilities"]
+    );
+    assert_eq!(
+        discover["instructions"],
+        initialize["result"]["instructions"]
+    );
+    assert_eq!(
+        discover["_meta"]["io.modelcontextprotocol/serverInfo"],
+        initialize["result"]["serverInfo"]
+    );
+    // The lists are those of a session, plus the 2026-07-28 result fields.
+    for method in ["tools/list", "prompts/list", "resources/list"] {
+        let mut modern = server.modern("2026-07-28", method, json!({}))["result"].clone();
+        assert_eq!(modern["resultType"], "complete", "{method}");
+        for key in ["resultType", "ttlMs", "cacheScope", "_meta"] {
+            modern.as_object_mut().unwrap().remove(key);
+        }
+        assert_eq!(
+            modern,
+            legacy.request(method, json!({}))["result"],
+            "{method}"
+        );
+    }
+    // A tool call with no handshake.
+    let status = server.modern(
+        "2026-07-28",
+        "tools/call",
+        json!({ "name": "get_runtime_status", "arguments": {} }),
+    );
+    assert_eq!(status["result"]["resultType"], "complete", "{status}");
+    // An unsupported version is refused with the supported ones; a request without capabilities is malformed.
+    let old = server.modern("1999-01-01", "tools/list", json!({}));
+    assert_eq!(old["error"]["code"], -32022, "{old}");
+    assert!(
+        old["error"]["data"]["supported"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("2026-07-28"))
+    );
+    let bare = server.request(
+        "tools/list",
+        json!({ "_meta": { "io.modelcontextprotocol/protocolVersion": "2026-07-28" } }),
+    );
+    assert_eq!(bare["error"]["code"], -32602, "{bare}");
+}
+
+/// 2026-07-28 replaces resources/subscribe with subscriptions/listen; protonmail://events is still the only resource.
+#[test]
+fn events_can_be_listened_to_on_2026_07_28() {
+    let home = tempfile::tempdir().unwrap();
+    let creds = credentials(home.path());
+    let env: Vec<(&str, &str)> = creds.iter().map(|(k, v)| (*k, v.as_str())).collect();
+    let mut server = Server::start(&mut command(MCP_BIN, home.path(), &env));
+    let old = server.modern(
+        "2026-07-28",
+        "resources/subscribe",
+        json!({ "uri": "protonmail://events" }),
+    );
+    assert_eq!(old["error"]["code"], -32601, "{old}");
+    server.send(&json!({ "jsonrpc": "2.0", "id": 77, "method": "subscriptions/listen", "params": {
+        "notifications": { "resourceSubscriptions": ["protonmail://events", "protonmail://email/x"], "toolsListChanged": true },
+        "_meta": { "io.modelcontextprotocol/protocolVersion": "2026-07-28", "io.modelcontextprotocol/clientCapabilities": {} } } }));
+    let ack = server
+        .notification(|message| message["method"] == "notifications/subscriptions/acknowledged");
+    assert_eq!(
+        ack["params"]["_meta"]["io.modelcontextprotocol/subscriptionId"], 77,
+        "{ack}"
+    );
+    assert_eq!(
+        ack["params"]["notifications"],
+        json!({ "resourceSubscriptions": ["protonmail://events"] }),
+        "{ack}"
+    );
+    server.send(&json!({ "jsonrpc": "2.0", "method": "notifications/cancelled", "params": { "requestId": 77 } }));
+    // The server goes on answering.
+    let tools = server.modern("2026-07-28", "tools/list", json!({}));
+    assert!(tools["result"]["tools"].is_array());
 }
 
 // unconfigured-server.test.mjs

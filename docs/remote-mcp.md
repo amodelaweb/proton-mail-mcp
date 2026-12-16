@@ -2,7 +2,7 @@
 
 `proton-mail-mcp mcp --http` serves the same MCP server over HTTP, so remote clients (claude.ai, Claude mobile,
 Claude Code on another machine) can use it. Every request needs an OAuth access token from **your** identity
-provider (IdP), and the token's scopes decide what that session may do.
+provider (IdP), and the token's scopes decide what that request may do.
 
 You bring the IdP and an HTTPS reverse proxy. This repository ships no deployment; any OpenID Connect provider that
 issues signed JWT access tokens works. Authentik is shown as an example.
@@ -62,7 +62,7 @@ checks its own redirect URI list; registration grants nothing. Proxy these two p
 
 ## Modes
 
-| Scope | Session mode | Allows |
+| Scope | Mode | Allows |
 |---|---|---|
 | `mail.read` | `read-only` | Browse and search |
 | `mail.draft` | `drafts` | + drafts, read/unread, star |
@@ -76,7 +76,12 @@ checks its own redirect URI list; registration grants nothing. Proxy these two p
   and add it again to grant more.
 - **Groups instead of scopes:** `PROTONMAIL_OAUTH_MODE_FROM=groups` plus `PROTONMAIL_OAUTH_GROUP_READ`/`_DRAFT`/
   `_ASSIST`/`_SEND` (group names). A user gets the widest mode of their groups; a user in none is refused.
-- Each session keeps its own approvals and taint state. The index, accounts and background sync are shared.
+- MCP revisions: 2026-07-28 and the session revisions 2025-11-25, 2025-06-18, 2025-03-26 and 2024-11-05, on the same
+  URL. A client picks one; nothing to configure.
+- A session (2025-11-25 and older) keeps its own approvals and taint state. On 2026-07-28 there are no sessions: each
+  request has its own token's mode, and all requests of one user (the token's `sub`) share the taint and pending
+  approvals, so a suspicious message read in one chat gates that user's sends in every chat. The index, accounts and
+  background sync are shared.
 
 ## Settings
 
@@ -159,7 +164,7 @@ needs an authenticated request, which Claude does not send.
 | `403 insufficient_scope` on one tool | The token's mode is too narrow. Remove and re-add the connector with more scopes |
 | `403` with an `Origin` header | A browser origin not listed in `PROTONMAIL_HTTP_ALLOWED_ORIGINS` |
 | `404` | Session ended or the token changed user or shrank; the client opens a new session |
-| Approval prompts never appear in claude.ai | claude.ai chats don't show this server's prompts. `PROTONMAIL_APPROVAL=require` then refuses sends; use `assisted` and let Claude ask in the chat. Claude Code shows the prompts |
+| Approval prompts never appear | The client uses a session revision and shows no elicitation (Claude's chats show prompts only on 2026-07-28), or declares no elicitation. `PROTONMAIL_APPROVAL=require` then refuses sends; use `assisted` and let Claude ask in the chat |
 | Connector can't reach the server | Port must be 443 and public; check the proxy forwards all three paths (five with URL-only setup) |
 | Claude asks for a client ID | `PROTONMAIL_OAUTH_CLIENT_ID` is not set, or `/.well-known/oauth-authorization-server` is not proxied |
 | URL-only setup: `503` on `/.well-known/oauth-authorization-server` | The IdP's discovery document could not be loaded or names no authorization or token endpoint |
@@ -173,7 +178,8 @@ needs an authenticated request, which Claude does not send.
   refresh token in the IdP to cut access.
 - The Bridge password never leaves the server. Keep Bridge listening on localhost.
 - Mail can carry prompt injections; taint checks, approvals and `PROTONMAIL_RESTRICT_OUTBOUND_TO_SELF` apply per
-  session. Every write is in the audit log; the server log records each session's user and mode.
+  session, or per user on 2026-07-28. Every write is in the audit log; the server log records each session's user and
+  mode.
 
 ## Protocol details
 
@@ -190,9 +196,9 @@ For client authors and debugging. Background: `research/remote-mcp-oauth.md`.
   a client that adds it to stay signed in asks for something the IdP grants. `POST /oauth/register` takes a JSON
   client metadata document (16 KiB at most): `redirect_uris` must be `https`, or `http` on a loopback address, without
   a fragment (`invalid_redirect_uri`); `grant_types` may hold `authorization_code` and `refresh_token`, and
-  `response_types` only `code` (`invalid_client_metadata`). The answer is `201` with the configured client ID,
-  `token_endpoint_auth_method: "none"` whatever was asked, and the redirect URIs, grant and response types and
-  `client_name` echoed. Nothing is stored. The IdP must not add an RFC 9207 `iss` to its authorization response
+  `response_types` only `code`, `application_type` only `native` or `web` (`invalid_client_metadata`). The answer is `201` with the configured client ID,
+  `token_endpoint_auth_method: "none"` whatever was asked, and the redirect URIs, grant and response types,
+  `application_type` and `client_name` echoed. Client ID metadata documents are not offered: the IdP knows one client ID. Nothing is stored. The IdP must not add an RFC 9207 `iss` to its authorization response
   (Authentik does not): clients compare it with this server's issuer and stop. The `Host` and `Origin` checks below apply. Tokens are checked exactly as
   without it: their `iss` is the IdP.
 - **Tokens:** only from the `Authorization` header (never a query string or body). Checked: signature against the
@@ -200,9 +206,19 @@ For client authors and debugging. Background: `research/remote-mcp-oauth.md`.
   `nbf`/`iat` with 60 s leeway, allow-lists, mode. Tokens are never logged.
 - **Sessions:** the first request (`initialize`) fixes the session's user and mode. Streamable HTTP 2025-11-25:
   `Mcp-Session-Id` required after `initialize` (missing `400`, unknown `404`), `DELETE` ends a session, `GET` opens the
-  event stream. Missing `MCP-Protocol-Version` means 2025-03-26; an unknown one is `400`. 2026-07-28 is not offered: it
-  has no sessions, which hold each client's policy and approvals.
-- **Step-up:** after an approval prompt has already been shown, a scope refusal comes as a JSON-RPC error naming the
-  scopes, since the HTTP status was already sent.
+  event stream. Missing `MCP-Protocol-Version` means 2025-03-26; an unknown one is `400`. An `initialize` naming
+  2026-07-28 is answered with 2025-11-25.
+- **2026-07-28** (ADR-023): no `initialize` and no session id. Every POST carries `MCP-Protocol-Version: 2026-07-28`
+  equal to `_meta["io.modelcontextprotocol/protocolVersion"]` and `_meta["io.modelcontextprotocol/clientCapabilities"]`
+  (missing: `400` with `-32602`; an unsupported version: `400` with `-32022` and the supported list). `server/discover`
+  returns the revisions, capabilities and instructions. Each request is checked against its own token. An approval is
+  an `input_required` result with an `elicitation/create` request under `inputRequests.approval`, only for a request
+  that declares `elicitation`; retry the same call with the same arguments, `inputResponses.approval` and the
+  `requestState` as given. The state is single-use, belongs to the token's user, and expires with
+  `PROTONMAIL_APPROVAL_TIMEOUT_SECONDS`; anything else is asked again. `subscriptions/listen` accepts
+  `resourceSubscriptions: ["protonmail://events"]` only; `resources/subscribe` is for sessions. Extensions the server
+  implements are in `capabilities.extensions`.
+- **Step-up:** on a session, after an approval prompt has already been shown, a scope refusal comes as a JSON-RPC
+  error naming the scopes, since the HTTP status was already sent.
 - **Host and Origin:** `Host` must be the public host, the listen address or loopback. A request with an `Origin` other
   than the public URL's own or a listed one gets `403`. Non-browser clients send no `Origin`.

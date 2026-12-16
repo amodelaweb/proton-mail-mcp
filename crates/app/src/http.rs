@@ -1,13 +1,16 @@
 //! `proton-mail-mcp mcp --http` (ADR-016): the MCP server over Streamable HTTP, as an OAuth 2.1 protected
 //! resource. Every MCP session gets its own tool context (taint, delegation, approvals, the events subscription)
 //! over the shared accounts, with the safety mode its token's scopes allow, never looser than the server's own.
+//! 2026-07-28 requests have no session: each gets the mode of its own token, over the taint, delegation and pending
+//! approvals of its principal (ADR-023).
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::convert::Infallible;
 use std::net::SocketAddr;
 use std::pin::Pin;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::task::{Context, Poll};
+use std::time::Instant;
 
 use bytes::Bytes;
 use http_body_util::{BodyExt, Full, Limited, combinators::BoxBody};
@@ -18,14 +21,16 @@ use pmb_core::config::{
     ConfigError, ProcessEnv, build_config, build_http_config, restrict_runtime,
 };
 use pmb_core::logger::logger;
+use pmb_core::mail_security::MailTaint;
 use pmb_core::runtime_policy::StepUp;
 use pmb_core::types::{HttpServerConfig, OAuthScopes, ProtonMailConfig, SafetyMode};
 use pmb_tools::Dispatcher;
 use pmb_tools::context::ToolContext;
-use rmcp::model::{CallToolResult, ErrorCode, JsonObject, ReadResourceResult, Resource};
-use rmcp::service::{Peer, RequestContext};
+use pmb_tools::delegation::Delegation;
+use rmcp::model::{CallToolResponse, ErrorCode, JsonObject, ReadResourceResult, Resource};
+use rmcp::service::{Peer, RequestContext, SubscriptionSink};
 use rmcp::transport::streamable_http_server::session::SessionManager;
-use rmcp::transport::streamable_http_server::session::local::LocalSessionManager;
+use rmcp::transport::streamable_http_server::session::local::{LocalSessionManager, SessionConfig};
 use rmcp::transport::streamable_http_server::{StreamableHttpServerConfig, StreamableHttpService};
 use rmcp::{ErrorData, RoleServer};
 use serde_json::{Value, json};
@@ -34,12 +39,13 @@ use tokio::net::TcpListener;
 use crate::definitions::{Toolset, resolve_toolset};
 use crate::oauth::{AuthError, Grant, Verifier};
 use crate::server::{McpServer, NOT_CONFIGURED_MESSAGE, ToolDispatcher};
-use crate::tool_layer::ToolLayer;
+use crate::tool_layer::{PendingApprovals, ToolLayer};
 
 type Body = BoxBody<Bytes, Infallible>;
 type Service = StreamableHttpService<McpServer<SessionLayer>, LocalSessionManager>;
 
 const SESSION_HEADER: &str = "mcp-session-id";
+const VERSION_HEADER: &str = "mcp-protocol-version";
 const METADATA_PATH: &str = "/.well-known/oauth-protected-resource";
 /// RFC 8414 metadata of this server as an authorization server, with PROTONMAIL_OAUTH_CLIENT_ID (ADR-021). The issuer is
 /// the bare origin, so clients look here and nowhere path-inserted.
@@ -50,8 +56,66 @@ const REGISTER_PATH: &str = "/oauth/register";
 const MAX_REGISTRATION_BYTES: usize = 16 * 1024;
 
 tokio::task_local! {
-    /// The token of the `initialize` request being served: the session factory reads it. `None`: no OAuth.
-    static INITIALIZING: Option<Grant>;
+    /// The request without a session being served: the server factory reads it.
+    static OPENING: Opening;
+}
+
+#[derive(Clone)]
+struct Opening {
+    /// Its token. `None`: no OAuth.
+    grant: Option<Grant>,
+    /// A 2026-07-28 request (no session), else an `initialize` that opens a session.
+    stateless: bool,
+}
+
+/// What the 2026-07-28 requests of one principal (the token's subject) share, whatever their token's mode (ADR-023):
+/// the taint, the delegation and the pending approval questions, plus the tool context of each mode so its caches
+/// outlive a request. Forgotten when the principal makes no request for as long as an idle session lives.
+struct Principal {
+    taint: Arc<MailTaint>,
+    delegation: Arc<Delegation>,
+    approvals: Arc<PendingApprovals>,
+    contexts: BTreeMap<Option<SafetyMode>, Arc<ToolContext>>,
+    used: Instant,
+}
+
+#[derive(Default)]
+struct Principals(Mutex<HashMap<String, Principal>>);
+
+impl Principals {
+    /// The tool context of `subject` under the policy of `mode` (`None`: no OAuth, the server's own), built by `build`
+    /// over the principal's shared taint and delegation the first time.
+    fn context(
+        &self,
+        subject: &str,
+        mode: Option<SafetyMode>,
+        build: impl FnOnce(Arc<MailTaint>, Arc<Delegation>) -> ToolContext,
+    ) -> (Arc<ToolContext>, Arc<PendingApprovals>) {
+        let now = Instant::now();
+        let mut principals = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        principals.retain(|_, principal| {
+            now.duration_since(principal.used) < SessionConfig::DEFAULT_KEEP_ALIVE
+        });
+        let principal = principals
+            .entry(subject.to_owned())
+            .or_insert_with(|| Principal {
+                taint: Arc::default(),
+                delegation: Arc::default(),
+                approvals: Arc::default(),
+                contexts: BTreeMap::new(),
+                used: now,
+            });
+        principal.used = now;
+        let (taint, delegation) = (
+            Arc::clone(&principal.taint),
+            Arc::clone(&principal.delegation),
+        );
+        let context = principal
+            .contexts
+            .entry(mode)
+            .or_insert_with(|| Arc::new(build(taint, delegation)));
+        (Arc::clone(context), Arc::clone(&principal.approvals))
+    }
 }
 
 /// Everything a request needs.
@@ -115,10 +179,11 @@ impl HttpServer {
             origins.push(format!("{}://{host}:{port}", public.scheme()));
         }
         let sessions = Arc::new(LocalSessionManager::default());
+        let principals = Principals::default();
         let service = StreamableHttpService::new(
             {
                 let scopes = config.oauth.as_ref().map(|oauth| oauth.scopes.clone());
-                move || session_server(&base, toolset, scopes.as_ref())
+                move || session_server(&base, &principals, toolset, scopes.as_ref())
             },
             Arc::clone(&sessions),
             StreamableHttpServerConfig::default()
@@ -301,6 +366,19 @@ impl HttpServer {
         });
         if let Some(name) = metadata.get("client_name").and_then(Value::as_str) {
             registered["client_name"] = json!(name);
+        }
+        // MCP 2026-07-28 has clients send it (OpenID Connect registration): echoed, the one public client is both.
+        match metadata.get("application_type") {
+            None => {}
+            Some(kind @ Value::String(name)) if name == "native" || name == "web" => {
+                registered["application_type"] = kind.clone();
+            }
+            Some(_) => {
+                return error(
+                    "invalid_client_metadata",
+                    "application_type must be native or web",
+                );
+            }
         }
         logger().info(
             "OAuth client registration answered with the pre-registered client",
@@ -492,20 +570,30 @@ impl HttpServer {
             .and_then(|value| value.to_str().ok())
             .map(str::to_owned);
         let Some(session) = session else {
-            // No session yet: this is an initialize, and the session it opens belongs to this token.
-            let response = INITIALIZING
-                .scope(grant.clone(), self.service.handle(request))
-                .await;
+            // No session: a 2026-07-28 request (it names its version in the header, which rmcp holds to the body's
+            // `_meta`), or an initialize, and the session it opens belongs to this token.
+            let stateless = request
+                .headers()
+                .get(VERSION_HEADER)
+                .and_then(|value| value.to_str().ok())
+                .is_some_and(|version| version >= "2026-07-28");
+            let opening = Opening {
+                grant: grant.clone(),
+                stateless,
+            };
+            let posting = request.method() == Method::POST;
+            let response = OPENING.scope(opening, self.service.handle(request)).await;
+            // Whatever the header said, a session that opened belongs to this token.
             if let (Some(grant), Some(id)) = (
-                grant,
+                &grant,
                 response
                     .headers()
                     .get(SESSION_HEADER)
                     .and_then(|value| value.to_str().ok()),
             ) {
-                self.bind(id.to_owned(), grant).await;
+                self.bind(id.to_owned(), grant.clone()).await;
             }
-            return response;
+            return self.step_up_or(response, grant.as_ref(), posting).await;
         };
         if let Some(grant) = &grant {
             let bound = self
@@ -528,37 +616,42 @@ impl HttpServer {
         let deleting = request.method() == Method::DELETE;
         let posting = request.method() == Method::POST;
         let response = self.service.handle(request).await;
-        let streams = response
-            .headers()
-            .get(header::CONTENT_TYPE)
-            .is_some_and(|value| value.as_bytes().starts_with(b"text/event-stream"));
-        if posting
-            && streams
-            && grant
-                .as_ref()
-                .is_some_and(|g| g.scoped && g.mode < SafetyMode::Full)
-        {
-            let (parts, mut body) = response.into_parts();
-            let (scope, read) = first_step_up(&mut body).await;
-            if let Some(scope) = scope {
-                return self.refuse(&AuthError::StepUp(scope));
-            }
-            return Response::from_parts(
-                parts,
-                Prefixed {
-                    prefix: Some(Bytes::from(read)),
-                    rest: body,
-                }
-                .boxed(),
-            );
-        }
         if deleting && response.status().is_success() {
             self.bindings
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner)
                 .remove(&session);
         }
-        response
+        self.step_up_or(response, grant.as_ref(), posting).await
+    }
+
+    /// `response`, or a `403 insufficient_scope` when it answers a POST with the step-up error of [`SessionLayer`].
+    async fn step_up_or(
+        &self,
+        response: Response<Body>,
+        grant: Option<&Grant>,
+        posting: bool,
+    ) -> Response<Body> {
+        let streams = response
+            .headers()
+            .get(header::CONTENT_TYPE)
+            .is_some_and(|value| value.as_bytes().starts_with(b"text/event-stream"));
+        if !(posting && streams && grant.is_some_and(|g| g.scoped && g.mode < SafetyMode::Full)) {
+            return response;
+        }
+        let (parts, mut body) = response.into_parts();
+        let (scope, read) = first_step_up(&mut body).await;
+        if let Some(scope) = scope {
+            return self.refuse(&AuthError::StepUp(scope));
+        }
+        Response::from_parts(
+            parts,
+            Prefixed {
+                prefix: Some(Bytes::from(read)),
+                rest: body,
+            }
+            .boxed(),
+        )
     }
 
     /// Records a new session and forgets sessions that ended (timed out or closed).
@@ -619,23 +712,27 @@ fn redirect_uri_allowed(raw: &str) -> bool {
         && (uri.scheme() == "https" && uri.host().is_some() || uri.scheme() == "http" && loopback)
 }
 
-/// The MCP server of one session: its own tool context, with the policy its token allows.
+/// The MCP server of one session, or of one 2026-07-28 request: the policy its token allows, over a tool context of
+/// its own (a session) or of its principal (a 2026-07-28 request).
 fn session_server(
     base: &Arc<ToolContext>,
+    principals: &Principals,
     toolset: Toolset,
     scopes: Option<&OAuthScopes>,
 ) -> std::io::Result<McpServer<SessionLayer>> {
-    let grant = INITIALIZING
+    let Opening { grant, stateless } = OPENING
         .try_with(Clone::clone)
         .map_err(|_| std::io::Error::other("a session was opened outside a request"))?;
     let mut config: ProtonMailConfig = base.config.clone();
     if let Some(grant) = &grant {
         config.runtime = restrict_runtime(&config.runtime, grant.mode);
-        logger().info(
-            "MCP session opened",
-            "HTTP",
-            Some(json!({ "subject": grant.subject, "tokenMode": grant.mode, "mode": config.runtime.mode })),
-        );
+        if !stateless {
+            logger().info(
+                "MCP session opened",
+                "HTTP",
+                Some(json!({ "subject": grant.subject, "tokenMode": grant.mode, "mode": config.runtime.mode })),
+            );
+        }
     }
     // A token whose mode came from its scopes, below full: a call it cannot make may be one a wider scope can.
     let step_up = match (&grant, scopes) {
@@ -648,11 +745,21 @@ fn session_server(
         }
         _ => None,
     };
-    let context = ToolContext::new(config, Arc::clone(&base.accounts));
-    let dispatcher = Dispatcher::from_context(Arc::new(context));
+    let accounts = Arc::clone(&base.accounts);
+    let (context, approvals) = if stateless {
+        // Without OAuth (loopback testing) every request is the same principal.
+        let subject = grant.as_ref().map_or("", |grant| grant.subject.as_str());
+        principals.context(
+            subject,
+            grant.as_ref().map(|grant| grant.mode),
+            |taint, delegation| ToolContext::sharing(config, accounts, taint, delegation),
+        )
+    } else {
+        (Arc::new(ToolContext::new(config, accounts)), Arc::default())
+    };
     Ok(McpServer::new(
         SessionLayer {
-            inner: ToolLayer::new(dispatcher),
+            inner: ToolLayer::with_approvals(Dispatcher::from_context(context), approvals),
             step_up,
         },
         toolset,
@@ -682,12 +789,15 @@ impl ToolDispatcher for SessionLayer {
         name: &str,
         args: JsonObject,
         ctx: RequestContext<RoleServer>,
-    ) -> Result<CallToolResult, ErrorData> {
+    ) -> Result<CallToolResponse, ErrorData> {
         let Some(info) = &self.step_up else {
             return self.inner.call(name, args, ctx).await;
         };
         let probe = StepUp::new(info.server.clone(), info.granted);
-        let result = probe.watch(self.inner.call(name, args, ctx)).await?;
+        let response = probe.watch(self.inner.call(name, args, ctx)).await?;
+        let CallToolResponse::Complete(result) = &response else {
+            return Ok(response);
+        };
         // Only the refusal that ended the call counts (a check that just skipped one item does not).
         let refused_by = |refusal: &str| {
             result.is_error == Some(true)
@@ -713,7 +823,7 @@ impl ToolDispatcher for SessionLayer {
                     Some(json!({ STEP_UP_KEY: { "scope": scope } })),
                 ))
             }
-            _ => Ok(result),
+            _ => Ok(response),
         }
     }
 
@@ -735,6 +845,14 @@ impl ToolDispatcher for SessionLayer {
 
     async fn unsubscribe_events(&self) {
         self.inner.unsubscribe_events().await;
+    }
+
+    async fn listen_events(&self, sink: SubscriptionSink, done: impl Future<Output = ()> + Send) {
+        self.inner.listen_events(sink, done).await;
+    }
+
+    fn extensions(&self) -> rmcp::model::ExtensionCapabilities {
+        self.inner.extensions()
     }
 }
 

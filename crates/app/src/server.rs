@@ -12,13 +12,14 @@ use rmcp::{
     ErrorData, RoleServer, ServerHandler, ServiceExt,
     model::{
         CallToolRequestParams, CallToolResponse, CallToolResult, ContentBlock, ErrorCode,
-        GetPromptRequestParams, GetPromptResponse, GetPromptResult, Implementation, JsonObject,
-        ListPromptsResult, ListResourceTemplatesResult, ListResourcesResult, ListToolsResult,
-        PaginatedRequestParams, Prompt, PromptMessage, ProtocolVersion, ReadResourceRequestParams,
-        ReadResourceResponse, ReadResourceResult, Resource, Role, ServerCapabilities, ServerConfig,
-        SubscribeRequestParams, UnsubscribeRequestParams,
+        ExtensionCapabilities, GetPromptRequestParams, GetPromptResponse, GetPromptResult,
+        Implementation, InputResponses, JsonObject, ListPromptsResult, ListResourceTemplatesResult,
+        ListResourcesResult, ListToolsResult, PaginatedRequestParams, Prompt, PromptMessage,
+        ProtocolVersion, ReadResourceRequestParams, ReadResourceResponse, ReadResourceResult,
+        Resource, Role, ServerCapabilities, ServerConfig, SubscribeRequestParams,
+        SubscriptionFilter, UnsubscribeRequestParams,
     },
-    service::{Peer, RequestContext},
+    service::{Peer, RequestContext, SubscriptionContext, SubscriptionSink},
 };
 use serde_json::json;
 
@@ -38,13 +39,15 @@ not your Proton password) and restart the server. `proton-mail-mcp setup-claude-
 pub trait ToolDispatcher: Send + Sync + 'static {
     /// `tools/call` for a tool that exists and that the profile lists. A failure the model should read is
     /// `Ok(CallToolResult { is_error: Some(true), .. })`; `Err` is a protocol error (`PROTONMAIL_TOOL_ERRORS=protocol`).
-    /// `ctx.peer` is the client: elicitation (`create_elicitation_with_timeout`) and notifications go through it.
+    /// `ctx.peer` is the client: on a session (2025-11-25 and older) elicitation (`create_elicitation_with_timeout`)
+    /// and notifications go through it. On 2026-07-28 the server asks with an `InputRequired` answer instead, and the
+    /// retry carries [`Resume`] in `ctx.extensions`.
     fn call(
         &self,
         name: &str,
         args: JsonObject,
         ctx: RequestContext<RoleServer>,
-    ) -> impl Future<Output = Result<CallToolResult, ErrorData>> + Send;
+    ) -> impl Future<Output = Result<CallToolResponse, ErrorData>> + Send;
 
     /// The resources listed after `protonmail://events` (drafts, threads, messages of every account), in order.
     fn list_resources(&self) -> impl Future<Output = Result<Vec<Resource>, ErrorData>> + Send;
@@ -61,6 +64,28 @@ pub trait ToolDispatcher: Send + Sync + 'static {
 
     /// The client unsubscribed or went away.
     fn unsubscribe_events(&self) -> impl Future<Output = ()> + Send;
+
+    /// 2026-07-28 `subscriptions/listen` on `protonmail://events`: send `notifications/resources/updated` through
+    /// `sink` until `done` resolves.
+    fn listen_events(
+        &self,
+        sink: SubscriptionSink,
+        done: impl Future<Output = ()> + Send,
+    ) -> impl Future<Output = ()> + Send;
+
+    /// MCP extensions this dispatcher implements (SEP-1724), advertised in `capabilities.extensions` by `initialize`
+    /// and `server/discover`.
+    fn extensions(&self) -> ExtensionCapabilities {
+        ExtensionCapabilities::new()
+    }
+}
+
+/// What a 2026-07-28 client sent back with a retried `tools/call` (MRTR): the opaque state of the earlier
+/// `InputRequired` answer and the client's answers to its questions.
+#[derive(Debug, Clone)]
+pub struct Resume {
+    pub request_state: Option<String>,
+    pub input_responses: InputResponses,
 }
 
 /// The reference's server without credentials: it lists its tools and
@@ -74,10 +99,8 @@ impl ToolDispatcher for NotConfigured {
         _: &str,
         _: JsonObject,
         _: RequestContext<RoleServer>,
-    ) -> Result<CallToolResult, ErrorData> {
-        Ok(CallToolResult::error(vec![ContentBlock::text(
-            NOT_CONFIGURED_MESSAGE,
-        )]))
+    ) -> Result<CallToolResponse, ErrorData> {
+        Ok(CallToolResult::error(vec![ContentBlock::text(NOT_CONFIGURED_MESSAGE)]).into())
     }
     async fn list_resources(&self) -> Result<Vec<Resource>, ErrorData> {
         Ok(Vec::new())
@@ -91,6 +114,9 @@ impl ToolDispatcher for NotConfigured {
     }
     async fn subscribe_events(&self, _: Peer<RoleServer>) {}
     async fn unsubscribe_events(&self) {}
+    async fn listen_events(&self, _: SubscriptionSink, done: impl Future<Output = ()> + Send) {
+        done.await;
+    }
 }
 
 /// The reference's `McpError` message carries "MCP error <code>: " and the protocol layer sends it verbatim.
@@ -201,21 +227,25 @@ impl<D: ToolDispatcher> ServerHandler for McpServer<D> {
             return ServerConfig::new(ServerCapabilities::builder().enable_tools().build())
                 .with_server_info(info);
         }
-        ServerConfig::new(
-            ServerCapabilities::builder()
-                .enable_tools()
-                .enable_resources()
-                .enable_resources_subscribe()
-                .enable_prompts()
-                .build(),
-        )
-        .with_server_info(info)
-        .with_instructions(build_server_instructions(self.toolset))
+        let mut capabilities = ServerCapabilities::builder()
+            .enable_tools()
+            .enable_resources()
+            .enable_resources_subscribe()
+            .enable_prompts()
+            .build();
+        let extensions = self.dispatcher.extensions();
+        if !extensions.is_empty() {
+            capabilities.extensions = Some(extensions);
+        }
+        ServerConfig::new(capabilities)
+            .with_server_info(info)
+            .with_instructions(build_server_instructions(self.toolset))
     }
 
-    // research/mcp-sdk.md T5: 2026-07-28 refuses server-to-client requests (elicitation) and resources/subscribe.
+    // ADR-023: 2026-07-28 per request (server/discover, no session) besides the initialize handshake of the older
+    // revisions. rmcp answers an `initialize` naming 2026-07-28 with 2025-11-25.
     fn supported_protocol_versions(&self) -> Cow<'static, [ProtocolVersion]> {
-        Cow::Borrowed(ProtocolVersion::known_up_to(&ProtocolVersion::V_2025_11_25))
+        Cow::Borrowed(ProtocolVersion::known_up_to(&ProtocolVersion::V_2026_07_28))
     }
 
     async fn list_tools(
@@ -229,7 +259,7 @@ impl<D: ToolDispatcher> ServerHandler for McpServer<D> {
     async fn call_tool(
         &self,
         request: CallToolRequestParams,
-        ctx: RequestContext<RoleServer>,
+        mut ctx: RequestContext<RoleServer>,
     ) -> Result<CallToolResponse, ErrorData> {
         if !self.configured {
             return Ok(
@@ -255,15 +285,23 @@ impl<D: ToolDispatcher> ServerHandler for McpServer<D> {
                 None,
             ));
         }
-        let mut result = self
+        if request.request_state.is_some() || request.input_responses.is_some() {
+            ctx.extensions.insert(Resume {
+                request_state: request.request_state,
+                input_responses: request.input_responses.unwrap_or_default(),
+            });
+        }
+        let mut response = self
             .dispatcher
             .call(name, request.arguments.unwrap_or_default(), ctx)
             .await?;
         // research T4: the reference omits isError on success.
-        if result.is_error == Some(false) {
+        if let CallToolResponse::Complete(result) = &mut response
+            && result.is_error == Some(false)
+        {
             result.is_error = None;
         }
-        Ok(result.into())
+        Ok(response)
     }
 
     async fn list_prompts(
@@ -468,6 +506,32 @@ impl<D: ToolDispatcher> ServerHandler for McpServer<D> {
         }
         if request.uri == EVENTS_RESOURCE_URI {
             self.dispatcher.unsubscribe_events().await;
+        }
+        Ok(())
+    }
+
+    // 2026-07-28 `subscriptions/listen`: the same single subscribable resource, for as long as the request lasts.
+    fn accepted_subscription_filter(&self, _: &SubscriptionFilter) -> Option<SubscriptionFilter> {
+        if !self.configured {
+            return None;
+        }
+        let mut filter = SubscriptionFilter::new();
+        filter.resource_subscriptions = Some(vec![EVENTS_RESOURCE_URI.to_owned()]);
+        Some(filter)
+    }
+
+    async fn listen(&self, context: SubscriptionContext) -> Result<(), ErrorData> {
+        let events = context
+            .accepted()
+            .resource_subscriptions
+            .as_ref()
+            .is_some_and(|uris| uris.iter().any(|uri| uri == EVENTS_RESOURCE_URI));
+        if events {
+            self.dispatcher
+                .listen_events(context.sink().clone(), context.cancelled())
+                .await;
+        } else {
+            context.cancelled().await;
         }
         Ok(())
     }

@@ -33,9 +33,10 @@ pub struct ToolContext {
     pub config: ProtonMailConfig,
     pub accounts: Arc<AccountManager>,
     pub analytics: AnalyticsService,
-    /// What was read in this session: a high-risk message gates the tools that reach outside.
-    pub taint: MailTaint,
-    pub delegation: Delegation,
+    /// What was read in this session: a high-risk message gates the tools that reach outside. Shared by every
+    /// context of one principal (ADR-023).
+    pub taint: Arc<MailTaint>,
+    pub delegation: Arc<Delegation>,
     /// The semantic-search service of each account index (PROTONMAIL_EMBEDDINGS_URL).
     pub embeddings: EmbeddingRegistry,
 }
@@ -50,12 +51,23 @@ impl std::fmt::Debug for ToolContext {
 
 impl ToolContext {
     pub fn new(config: ProtonMailConfig, accounts: Arc<AccountManager>) -> Self {
+        Self::sharing(config, accounts, Arc::default(), Arc::default())
+    }
+
+    /// A context whose taint and delegation are those of other contexts: one principal's requests under different
+    /// policies (ADR-023).
+    pub fn sharing(
+        config: ProtonMailConfig,
+        accounts: Arc<AccountManager>,
+        taint: Arc<MailTaint>,
+        delegation: Arc<Delegation>,
+    ) -> Self {
         Self {
-            delegation: Delegation::new(),
+            delegation,
             config,
             accounts,
             analytics: AnalyticsService,
-            taint: MailTaint::new(),
+            taint,
             embeddings: EmbeddingRegistry::default(),
         }
     }
