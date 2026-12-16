@@ -1,5 +1,17 @@
 # Changelog
 
+## [1.3.2](https://github.com/amodelaweb/proton-mail-mcp/compare/v1.3.1...v1.3.2) (2026-12-16)
+
+
+### 🐛 Bug Fixes
+
+* **tools:** add HTML quote to plain-text replies ([#30](https://github.com/amodelaweb/proton-mail-mcp/issues/30)) ([2cfa542](https://github.com/amodelaweb/proton-mail-mcp/commit/2cfa5423ea3e8b76eaf3cd31ef3d7e090a627ad9))
+
+
+### ⚡ Performance
+
+* **mail:** schedule reads before background sync ([#29](https://github.com/amodelaweb/proton-mail-mcp/issues/29)) ([c2ba5d4](https://github.com/amodelaweb/proton-mail-mcp/commit/c2ba5d4aec5082ef84887d46944ab231fa945f25))
+
 ## [1.3.1](https://github.com/amodelaweb/proton-mail-mcp/compare/v1.3.0...v1.3.1) (2026-12-16)
 
 
