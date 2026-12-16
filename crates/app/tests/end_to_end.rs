@@ -366,6 +366,78 @@ async fn mail_events_are_listed_polled_and_streamed_over_stdio() {
     });
 }
 
+/// 2026-07-28 (ADR-023): no handshake; the Events extension is in server/discover, events/stream pushes on its own
+/// request while a subscriptions/listen on protonmail://events runs beside it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn mail_events_stream_beside_a_listen_on_2026_07_28() {
+    let bridge = FakeBridge::start(FakeBridgeOptions {
+        folders: vec![("INBOX".into(), FakeFolder::new(1, Vec::new()))],
+        certificate: Some(make_certificate()),
+        ..FakeBridgeOptions::default()
+    })
+    .await;
+    let home = tempfile::tempdir().unwrap();
+    let mut server = spawn(bridge.port, home.path());
+    let meta = json!({ "io.modelcontextprotocol/protocolVersion": "2026-07-28",
+        "io.modelcontextprotocol/clientCapabilities": {
+            "extensions": { "io.modelcontextprotocol/events": {} } } });
+    tokio::task::block_in_place(|| {
+        let discover = server.request("server/discover", json!({ "_meta": meta }));
+        assert_eq!(
+            discover["result"]["capabilities"]["extensions"]["io.modelcontextprotocol/events"],
+            json!({}),
+            "{discover}"
+        );
+        server.send(&json!({ "jsonrpc": "2.0", "id": 800, "method": "subscriptions/listen",
+            "params": { "notifications": { "resourceSubscriptions": ["protonmail://events"] }, "_meta": meta } }));
+        let ack =
+            server.wait_for(|m: &Value| m["method"] == "notifications/subscriptions/acknowledged");
+        assert_eq!(
+            ack["params"]["_meta"]["io.modelcontextprotocol/subscriptionId"],
+            800
+        );
+
+        let args = json!({ "from": "boss@corp.example" });
+        let started = server.request(
+            "events/poll",
+            json!({ "name": "email.received", "arguments": args, "cursor": null, "_meta": meta }),
+        );
+        let cursor = started["result"]["cursor"].clone();
+        assert!(cursor.is_string(), "{started}");
+        server.send(&json!({ "jsonrpc": "2.0", "id": 900, "method": "events/stream",
+            "params": { "name": "email.received", "arguments": args, "cursor": cursor, "heartbeatMs": 5000, "_meta": meta } }));
+        let for_stream = |method: &'static str| {
+            move |m: &Value| {
+                m["method"] == method
+                    && m["params"]["_meta"]["io.modelcontextprotocol/subscriptionId"] == 900
+            }
+        };
+        server.wait_for(for_stream("notifications/events/active"));
+        bridge.add_message(
+            "INBOX",
+            create_message(
+                1,
+                MessageOptions {
+                    subject: Some("Budget".into()),
+                    from: Some("boss@corp.example".into()),
+                    date: Some(chrono::Utc::now()),
+                    ..MessageOptions::default()
+                },
+            ),
+        );
+        let event = server.wait_for(for_stream("notifications/events/event"));
+        assert_eq!(marked_text(&event["params"]["data"]["subject"]), "Budget");
+        for id in [800, 900] {
+            server.send(
+                &json!({ "jsonrpc": "2.0", "method": "notifications/cancelled",
+                "params": { "requestId": id } }),
+            );
+        }
+        let tools = server.request("tools/list", json!({ "_meta": meta }));
+        assert_eq!(tools["result"]["resultType"], "complete", "{tools}");
+    });
+}
+
 /// A subject the server marked as untrusted mail text (ADR-020, on by default), with the marks taken out.
 fn marked_text(value: &serde_json::Value) -> String {
     let text = value.as_str().unwrap();

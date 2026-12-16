@@ -118,7 +118,8 @@ One setting decides what Claude may do: `PROTONMAIL_MODE`.
 
 If you set no mode at all, it is `full`. Extra safety switches:
 
-- `PROTONMAIL_APPROVAL=require`: every send or delete waits for **your** yes.
+- `PROTONMAIL_APPROVAL=require`: every send or delete waits for **your** yes. Your app must show MCP approval
+  prompts (elicitation); Claude's chats show them on MCP 2026-07-28, which this server speaks.
 - `PROTONMAIL_RESTRICT_OUTBOUND_TO_SELF=true`: mail can only go to you. Great for trying it out.
 - `PROTONMAIL_SEND_DELAY_SECONDS=30`: 30 seconds to undo a send.
 

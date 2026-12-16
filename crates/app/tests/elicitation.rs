@@ -168,6 +168,32 @@ impl Server {
         }
     }
 
+    /// A 2026-07-28 `tools/call` (no handshake) by a client that declares `capabilities`, retried with `retry`
+    /// (`inputResponses`, `requestState`). The server never sends a request on 2026-07-28: the whole result.
+    fn modern_call(
+        &mut self,
+        arguments: &Value,
+        capabilities: &Value,
+        retry: Option<(Value, &str)>,
+    ) -> Value {
+        let id = self.next_id;
+        self.next_id += 1;
+        let mut params = json!({ "name": "send_email", "arguments": arguments, "_meta": {
+            "io.modelcontextprotocol/protocolVersion": "2026-07-28",
+            "io.modelcontextprotocol/clientCapabilities": capabilities } });
+        if let Some((responses, state)) = retry {
+            params["inputResponses"] = responses;
+            params["requestState"] = json!(state);
+        }
+        self.send(&json!({ "jsonrpc": "2.0", "id": id, "method": "tools/call", "params": params }));
+        let collected = self.wait_for(id, &mut |_| {
+            panic!("a 2026-07-28 client is never sent a request")
+        });
+        collected
+            .result
+            .unwrap_or_else(|| panic!("{:?}", collected.error))
+    }
+
     fn send_mail(&mut self, subject: &str, reply: impl FnMut(&Value) -> Reply) -> Outcome {
         self.call(
             "send_email",
@@ -395,5 +421,79 @@ async fn require_on_a_client_without_elicitation_fails_closed_and_elicit_falls_b
         );
         assert!(!outcome.error, "{}", outcome.text);
         assert_eq!(server.sent_subjects(), ["fallback"]);
+    });
+}
+
+/// The `requestState` of an answer that asks for the approval (MRTR, ADR-023).
+fn approval_asked(result: &Value) -> String {
+    assert_eq!(result["resultType"], "input_required", "{result}");
+    let question = &result["inputRequests"]["approval"];
+    assert_eq!(question["method"], "elicitation/create", "{result}");
+    assert_eq!(question["params"]["mode"], "form", "{result}");
+    result["requestState"].as_str().unwrap().to_owned()
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_2026_07_28_client_is_asked_with_input_required() {
+    let mut server = Server::start("require", None).await;
+    tokio::task::block_in_place(|| {
+        let mail = |subject: &str| json!({ "to": "bob@example.com", "subject": subject, "body": "text", "confirmed": true });
+        let caps = elicitation();
+        let state = approval_asked(&server.modern_call(&mail("yes"), &caps, None));
+        assert!(server.sent_subjects().is_empty());
+        // A forged state, or a yes for other arguments, is asked again.
+        approval_asked(&server.modern_call(
+            &mail("yes"),
+            &caps,
+            Some((json!({ "approval": { "action": "accept" } }), "forged")),
+        ));
+        approval_asked(&server.modern_call(
+            &mail("other"),
+            &caps,
+            Some((json!({ "approval": { "action": "accept" } }), &state)),
+        ));
+        assert!(server.sent_subjects().is_empty());
+        // The answer to this very call, once.
+        let state = approval_asked(&server.modern_call(&mail("yes"), &caps, None));
+        let sent = server.modern_call(
+            &mail("yes"),
+            &caps,
+            Some((json!({ "approval": { "action": "accept" } }), &state)),
+        );
+        assert_eq!(sent["resultType"], "complete", "{sent}");
+        assert!(sent.get("isError").is_none(), "{sent}");
+        assert_eq!(server.sent_subjects(), ["yes"]);
+        assert_eq!(server.audited_sends().len(), 1);
+        approval_asked(&server.modern_call(
+            &mail("yes"),
+            &caps,
+            Some((json!({ "approval": { "action": "accept" } }), &state)),
+        ));
+        // A retry without the answer is asked again.
+        let state = approval_asked(&server.modern_call(&mail("no"), &caps, None));
+        let state =
+            approval_asked(&server.modern_call(&mail("no"), &caps, Some((json!({}), &state))));
+        let declined = server.modern_call(
+            &mail("no"),
+            &caps,
+            Some((json!({ "approval": { "action": "decline" } }), &state)),
+        );
+        assert_eq!(declined["isError"], true, "{declined}");
+        assert!(
+            declined["content"][0]["text"]
+                .as_str()
+                .unwrap()
+                .contains("declined")
+        );
+        // No elicitation declared: require refuses.
+        let refused = server.modern_call(&mail("cannot ask"), &json!({}), None);
+        assert_eq!(refused["isError"], true, "{refused}");
+        assert!(
+            refused["content"][0]["text"]
+                .as_str()
+                .unwrap()
+                .contains("PROTONMAIL_APPROVAL=require")
+        );
+        assert_eq!(server.sent_subjects(), ["yes"]);
     });
 }
