@@ -1708,8 +1708,11 @@ impl Session<'_> {
         -- UID is immutable — only flags change — so preserving the existing
         -- indexed value here is always correct, never stale.
         preview = COALESCE(excluded.preview, messages.preview),
-        has_attachments = excluded.has_attachments,
-        attachments_json = excluded.attachments_json,
+        -- Same reasoning: a refresh that read only the structure can find fewer parts than the full message did,
+        -- and a fixed UID never loses an attachment.
+        has_attachments = MAX(excluded.has_attachments, messages.has_attachments),
+        attachments_json = CASE WHEN excluded.attachments_json = '[]' THEN messages.attachments_json
+          ELSE excluded.attachments_json END,
         attachment_text = COALESCE(excluded.attachment_text, messages.attachment_text),
         labels_json = excluded.labels_json,
         -- Same reasoning: a flags-only refresh fetches no headers, so is_automated arrives
