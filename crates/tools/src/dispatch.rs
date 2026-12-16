@@ -581,6 +581,7 @@ async fn route(ctx: &ToolContext, call: &Call) -> Option<ToolResult> {
         contact_lists,
         filing,
         graph,
+        watches,
         sending,
         brief,
         events,

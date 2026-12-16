@@ -12,11 +12,12 @@ use std::time::Duration;
 use base64::Engine;
 use futures::FutureExt;
 use futures::future::join_all;
-use pmb_core::args::require_string;
+use pmb_core::args::{optional_string, require_string};
 use pmb_core::helpers::{normalize_boolean, normalize_limit, optional_integer};
 use pmb_core::mail_security::SecurityLevel;
 use pmb_core::mail_view::{excerpt, excerpt_checksum, render_view, view_text};
 use pmb_core::types::{EmailAddress, EmailAttachmentSummary, HtmlBody};
+use pmb_services::mail_watch::MailWatchService;
 use serde_json::{Map, Value, json};
 
 use crate::context::{Args, ToolContext};
@@ -149,7 +150,20 @@ async fn show_mailbox(ctx: &ToolContext, args: &Args) -> ToolResult {
     }
     inner.insert("limit".into(), json!(limit));
     let searching = SEARCH_FILTERS.iter().any(|key| args.contains_key(*key));
-    let tool = if searching {
+    let tool = if let Some(raw) = optional_string(args, "watchId") {
+        // A watch's matches: its stored search_mail filters, over mail that arrived after it was made.
+        let (bundle, wanted) = crate::watches::watch_target(ctx, args, &raw)?;
+        let watch = MailWatchService::new(&bundle.config).get(&wanted)?;
+        inner = watch.query;
+        inner.insert("account".into(), json!(bundle.account.slug));
+        inner.insert("dateFrom".into(), json!(watch.created_at));
+        inner.insert("limit".into(), json!(limit));
+        inner.insert(
+            "watchId".into(),
+            json!(ctx.prefixed_id_for(&bundle, &watch.id)),
+        );
+        "search_mail"
+    } else if searching {
         for key in SEARCH_FILTERS {
             if let Some(value) = args.get(*key) {
                 inner.insert((*key).into(), value.clone());
@@ -164,9 +178,16 @@ async fn show_mailbox(ctx: &ToolContext, args: &Args) -> ToolResult {
         inner.insert("includeSnippet".into(), json!(true));
         "get_emails"
     };
-    let result = crate::reading::handle(ctx, &Call::new(tool, inner.clone()))
-        .await
-        .unwrap_or_else(|| Err(ToolError::message(format!("{tool} is not routed"))))?;
+    let mut call_args = inner.clone();
+    call_args.remove("watchId");
+    let call = Call::new(tool, call_args);
+    let routed = if tool == "search_mail" {
+        crate::search_v2::handle(ctx, &call).await
+    } else {
+        crate::reading::handle(ctx, &call).await
+    };
+    let result =
+        routed.unwrap_or_else(|| Err(ToolError::message(format!("{tool} is not routed"))))?;
     if result.get("isError") == Some(&json!(true)) {
         return Ok(result);
     }

@@ -11,11 +11,12 @@ use pmb_core::{
 use rmcp::{
     ErrorData, RoleServer, ServerHandler, ServiceExt,
     model::{
-        CallToolRequestParams, CallToolResponse, CallToolResult, ContentBlock, ErrorCode,
-        GetPromptRequestParams, GetPromptResponse, GetPromptResult, Implementation, JsonObject,
-        ListPromptsResult, ListResourceTemplatesResult, ListResourcesResult, ListToolsResult,
-        PaginatedRequestParams, Prompt, PromptMessage, ProtocolVersion, ReadResourceRequestParams,
-        ReadResourceResponse, ReadResourceResult, Resource, Role, ServerCapabilities, ServerConfig,
+        CallToolRequestParams, CallToolResponse, CallToolResult, ContentBlock, CustomRequest,
+        CustomResult, ErrorCode, ExtensionCapabilities, GetPromptRequestParams, GetPromptResponse,
+        GetPromptResult, Implementation, JsonObject, ListPromptsResult,
+        ListResourceTemplatesResult, ListResourcesResult, ListToolsResult, PaginatedRequestParams,
+        Prompt, PromptMessage, ProtocolVersion, ReadResourceRequestParams, ReadResourceResponse,
+        ReadResourceResult, Resource, Role, ServerCapabilities, ServerConfig,
         SubscribeRequestParams, UnsubscribeRequestParams,
     },
     service::{Peer, RequestContext},
@@ -62,6 +63,20 @@ pub trait ToolDispatcher: Send + Sync + 'static {
 
     /// The client unsubscribed or went away.
     fn unsubscribe_events(&self) -> impl Future<Output = ()> + Send;
+
+    /// MCP extensions this dispatcher implements (SEP-1724), advertised in `capabilities.extensions`.
+    fn extensions(&self) -> ExtensionCapabilities {
+        ExtensionCapabilities::new()
+    }
+
+    /// A request no core method covers (the Events extension's `events/*`); `None` answers Method not found.
+    fn custom_request(
+        &self,
+        _request: CustomRequest,
+        _ctx: RequestContext<RoleServer>,
+    ) -> impl Future<Output = Option<Result<CustomResult, ErrorData>>> + Send {
+        std::future::ready(None)
+    }
 }
 
 /// The reference's server without credentials: it lists its tools and
@@ -237,8 +252,10 @@ impl<D: ToolDispatcher> ServerHandler for McpServer<D> {
             .enable_resources_subscribe()
             .enable_prompts()
             .build();
-        // MCP Apps (docs/mcp-apps.md): an empty settings object says the server offers UI resources.
-        capabilities.extensions = Some([(UI_EXTENSION.to_owned(), JsonObject::new())].into());
+        let extensions = self.dispatcher.extensions();
+        if !extensions.is_empty() {
+            capabilities.extensions = Some(extensions);
+        }
         ServerConfig::new(capabilities)
             .with_server_info(info)
             .with_instructions(build_server_instructions(self.toolset))
@@ -461,6 +478,24 @@ impl<D: ToolDispatcher> ServerHandler for McpServer<D> {
             .read_resource(&request.uri, ctx)
             .await?
             .into())
+    }
+
+    async fn on_custom_request(
+        &self,
+        request: CustomRequest,
+        ctx: RequestContext<RoleServer>,
+    ) -> Result<CustomResult, ErrorData> {
+        let method = request.method.clone();
+        if self.configured
+            && let Some(answer) = self.dispatcher.custom_request(request, ctx).await
+        {
+            return answer;
+        }
+        Err(ErrorData::new(
+            ErrorCode::METHOD_NOT_FOUND,
+            format!("Method not found: {method}"),
+            None,
+        ))
     }
 
     // Only protonmail://events can be subscribed to. Nothing is listened to or sent until a client does.

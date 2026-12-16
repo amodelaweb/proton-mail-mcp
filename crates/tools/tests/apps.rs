@@ -364,3 +364,40 @@ async fn an_excerpt_reference_resolves_to_the_selected_text_under_a_marked_key()
         .await;
     assert!(wrong.error);
 }
+
+#[tokio::test]
+async fn show_mailbox_shows_what_a_mail_watch_caught() {
+    let mut old = message(1, "Old invoice", "billing@shop.example");
+    old.internal_date = Utc.with_ymd_and_hms(2026, 1, 2, 10, 0, 0).unwrap();
+    let mut new = message(2, "New invoice", "billing@shop.example");
+    new.internal_date = Utc.with_ymd_and_hms(2030, 1, 2, 10, 0, 0).unwrap();
+    let other = message(3, "Lunch", "bob@example.com");
+    let rig = Rig::start(vec![("owner@example.com", inbox(vec![old, new, other]))]).await;
+    let created = rig
+        .call(
+            "create_mail_watch",
+            json!({ "name": "invoices", "from": "billing@shop.example" }),
+        )
+        .await;
+    assert!(!created.error, "{}", created.text);
+    let shown = rig
+        .call("show_mailbox", json!({ "watchId": "invoices" }))
+        .await;
+    assert!(!shown.error, "{}", shown.text);
+    let data = &shown.raw["structuredContent"];
+    assert_eq!(data["mailbox"]["source"], "search_mail");
+    assert_eq!(data["mailbox"]["filters"]["from"], "billing@shop.example");
+    assert!(data["mailbox"]["filters"]["watchId"].is_string());
+    let subjects: Vec<&str> = data["emails"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|row| row["subject"].as_str().unwrap())
+        .collect();
+    assert_eq!(subjects, ["New invoice"]);
+    assert!(
+        rig.call("show_mailbox", json!({ "watchId": "nope" }))
+            .await
+            .error
+    );
+}

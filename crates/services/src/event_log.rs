@@ -27,7 +27,7 @@ use crate::store::create_private_dir;
 
 const SOURCE: &str = "EventLogService";
 
-pub const EVENT_TYPES: [&str; 14] = [
+pub const EVENT_TYPES: [&str; 15] = [
     "mail.new",
     "mail.new_overflow",
     "snooze.woke",
@@ -42,6 +42,7 @@ pub const EVENT_TYPES: [&str; 14] = [
     "plan.applied",
     "plan.undone",
     "delegation.used",
+    "watch.matched",
 ];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -74,6 +75,9 @@ pub enum EventType {
     PlanUndone,
     #[serde(rename = "delegation.used")]
     DelegationUsed,
+    /// New mail matched a mail watch (`ref_id` is the watch, `detail` its name).
+    #[serde(rename = "watch.matched")]
+    WatchMatched,
 }
 
 impl EventType {

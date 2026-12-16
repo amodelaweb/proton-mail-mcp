@@ -199,15 +199,6 @@ fn assert_matches_contract(binary: &str) {
     .unwrap();
     // The contract was captured from 2.22.1; the port reports its own version.
     expected["initialize"]["serverInfo"]["version"] = json!(env!("CARGO_PKG_VERSION"));
-    // The MCP Apps extension (docs/mcp-apps.md) is declared on top of the reference's capabilities.
-    let extensions = actual["initialize"]["capabilities"]
-        .as_object_mut()
-        .and_then(|capabilities| capabilities.remove("extensions"));
-    assert_eq!(
-        extensions,
-        Some(json!({ "io.modelcontextprotocol/ui": {} }))
-    );
-
     // Tools added after parity (ADR-009 to ADR-014) come after the reference's, with names of their own; the
     // reference's tools must still be exactly as captured, in order.
     let reference_count = expected["tools/list"]["tools"]
@@ -231,6 +222,15 @@ fn assert_matches_contract(binary: &str) {
             );
         }
     }
+
+    // Capabilities added after parity: the MCP Events extension (ADR-022) and MCP Apps (ADR-024).
+    let extensions = actual["initialize"]["capabilities"]
+        .as_object_mut()
+        .and_then(|capabilities| capabilities.remove("extensions"));
+    assert_eq!(
+        extensions,
+        Some(json!({ "io.modelcontextprotocol/events": {}, "io.modelcontextprotocol/ui": {} }))
+    );
 
     let relaxed = |path: &str| {
         matches!(

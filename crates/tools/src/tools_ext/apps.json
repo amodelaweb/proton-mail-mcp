@@ -31,7 +31,7 @@
   {
     "name": "show_mailbox",
     "title": "Show mailbox",
-    "description": "Show a list of emails to the user. In clients that support MCP Apps it opens as an interactive mailbox: sender, subject, snippet, date, unread, starred and attachment markers; clicking a message opens it in the viewer, and reply, forward, archive, move, label, mark read/unread, star and trash work on one or several selected messages by calling this server's tools. Without a search filter it lists the newest mail of a folder (INBOX by default) from the server; with any filter (query, from, to, subject, label, senderDomain, isRead, isStarred, hasAttachment, dateFrom, dateTo) it searches the local index like search_indexed_emails. Use it when the user asks to see their inbox, a folder or the emails matching something.",
+    "description": "Show a list of emails to the user. In clients that support MCP Apps it opens as an interactive mailbox: sender, subject, snippet, date, unread, starred and attachment markers; clicking a message opens it in the viewer, and reply, forward, archive, move, label, mark read/unread, star and trash work on one or several selected messages by calling this server's tools. Without a search filter it lists the newest mail of a folder (INBOX by default) from the server; with any filter (query, from, to, subject, label, senderDomain, isRead, isStarred, hasAttachment, dateFrom, dateTo) it searches the local index like search_indexed_emails. With watchId it shows a mail watch's matches. Use it when the user asks to see their inbox, a folder or the emails matching something.",
     "annotations": {
       "readOnlyHint": true
     },
@@ -97,6 +97,10 @@
         "offset": {
           "type": "number",
           "description": "Messages to skip when listing a folder without filters (paging)."
+        },
+        "watchId": {
+          "type": "string",
+          "description": "Show the matches of a mail watch (id or name from list_mail_watches): its filters over mail that arrived after it was created. Other filters are then ignored."
         }
       }
     },

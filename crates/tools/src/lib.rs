@@ -48,7 +48,9 @@ pub mod undo;
 pub mod contact_lists;
 pub mod filing;
 pub mod graph;
+pub mod mail_events;
 pub mod search_v2;
+pub mod watches;
 
 pub use context::{Args, Bundle, ToolContext};
 pub use dispatch::{Call, Dispatcher, NoClient, ProtocolError, ToolOutcome};

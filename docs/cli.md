@@ -142,6 +142,10 @@ Additional 1:1 tool commands (required args positional, rest via --args):
   set-autoresponder       Set up or switch off the automatic reply of an address (--enabled, --body, --subject, --startsAt, --endsAt, --outgoingNote, --mode, --timezone, --rules, --confirmed)
   list-grants             (tool form; see also `grant-list`)
   events                  What happened while nobody asked: new mail, snoozes, reminders, sends, rules, plans (--args '{"sinceCursor":"<nextCursor>","types":["mail"],"limit":50}')
+  watch-mail              Watch for new mail that matches a search; each match is an event (--from, --subject, --bodyText, --folder, --mode once|every, --expiresInMinutes; any search_mail filter via --args)
+  mail-watches            Mail watches: filters, status and newest matches (--account)
+  unwatch-mail            Delete a mail watch (its id or name)
+  wait-mail               Wait until mail matching a watch or filters arrives; shows its codes and sign-in links (--watchId, --from, --subject, --timeoutSeconds, --since)
   list-templates          List saved email templates
   get-template            Get a saved template by id
   delete-template         Delete a saved template
@@ -1381,6 +1385,18 @@ Options: --args --args-file --json --help --version
 A value that starts with -- must be written --flag=value (or placed after a bare --).
 ```
 
+## `mail-watches`
+
+```text
+Usage: proton-mail-mcp mail-watches [--args '{...}' | --args-file <path>]
+
+Mail watches: filters, status and newest matches (--account) (MCP tool list_mail_watches)
+
+Options: --args --args-file --json --help --version
+
+A value that starts with -- must be written --flag=value (or placed after a bare --).
+```
+
 ## `mark-email-read`
 
 ```text
@@ -2161,6 +2177,18 @@ Options: --args --args-file --json --help --version
 A value that starts with -- must be written --flag=value (or placed after a bare --).
 ```
 
+## `unwatch-mail`
+
+```text
+Usage: proton-mail-mcp unwatch-mail <watchId> [--args '{...}' | --args-file <path>]
+
+Delete a mail watch (its id or name) (MCP tool delete_mail_watch)
+
+Options: --args --args-file --json --help --version
+
+A value that starts with -- must be written --flag=value (or placed after a bare --).
+```
+
 ## `update-message-flags`
 
 ```text
@@ -2221,6 +2249,18 @@ Options: --days --json --help --version
 A value that starts with -- must be written --flag=value (or placed after a bare --).
 ```
 
+## `wait-mail`
+
+```text
+Usage: proton-mail-mcp wait-mail [--args '{...}' | --args-file <path>]
+
+Wait until mail matching a watch or filters arrives; shows its codes and sign-in links (--watchId, --from, --subject, --timeoutSeconds, --since) (MCP tool wait_for_mail_match)
+
+Options: --args --args-file --watchId --from --to --subject --bodyText --query --senderDomain --folder --since --timeoutSeconds --account --json --help --version
+
+A value that starts with -- must be written --flag=value (or placed after a bare --).
+```
+
 ## `watch`
 
 ```text
@@ -2229,6 +2269,18 @@ Usage: proton-mail-mcp watch [--folder <name>] [--timeout <s>]
 Wait for mailbox changes via IMAP IDLE
 
 Options: --folder --timeout --json --help --version
+
+A value that starts with -- must be written --flag=value (or placed after a bare --).
+```
+
+## `watch-mail`
+
+```text
+Usage: proton-mail-mcp watch-mail <name> [--args '{...}' | --args-file <path>]
+
+Watch for new mail that matches a search; each match is an event (--from, --subject, --bodyText, --folder, --mode once|every, --expiresInMinutes; any search_mail filter via --args) (MCP tool create_mail_watch)
+
+Options: --args --args-file --from --to --subject --bodyText --query --senderDomain --folder --label --mode --expiresInMinutes --account --json --help --version
 
 A value that starts with -- must be written --flag=value (or placed after a bare --).
 ```

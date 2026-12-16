@@ -217,25 +217,28 @@ pub fn after_sync_task(
 pub fn record_read(index: &Arc<LocalIndexService>, detail: &EmailDetail) {
     let index = Arc::clone(index);
     let detail = detail.clone();
-    tokio::task::spawn_blocking(move || {
-        let email_id = &detail.summary.id;
-        if index
-            .metadata_version(email_id)
-            .ok()
-            .flatten()
-            .is_some_and(|v| v >= METADATA_VERSION)
-        {
-            return;
-        }
-        let metadata = read_metadata(&detail);
-        if let Err(error) = index.record_metadata_version(email_id, &metadata, PARTIAL_VERSION) {
-            logger().warn(
-                "Recording metadata of a read message failed",
-                SOURCE,
-                Some(json!({ "error": error.to_string() })),
-            );
-        }
-    });
+    tokio::task::spawn_blocking(move || record_read_now(&index, &detail));
+}
+
+/// `record_read`, done before it returns (blocking: index work).
+pub fn record_read_now(index: &LocalIndexService, detail: &EmailDetail) {
+    let email_id = &detail.summary.id;
+    if index
+        .metadata_version(email_id)
+        .ok()
+        .flatten()
+        .is_some_and(|v| v >= METADATA_VERSION)
+    {
+        return;
+    }
+    let metadata = read_metadata(detail);
+    if let Err(error) = index.record_metadata_version(email_id, &metadata, PARTIAL_VERSION) {
+        logger().warn(
+            "Recording metadata of a read message failed",
+            SOURCE,
+            Some(json!({ "error": error.to_string() })),
+        );
+    }
 }
 
 fn read_metadata(detail: &EmailDetail) -> MessageMetadata {

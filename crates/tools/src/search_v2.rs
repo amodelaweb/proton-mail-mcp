@@ -71,7 +71,7 @@ fn pages(args: &Args, key: &str) -> ToolResult<Option<u32>> {
     Ok(optional_integer(args.get(key), 0, i64::from(u32::MAX))?.map(|n| n as u32))
 }
 
-fn metadata_filters(args: &Args) -> ToolResult<MetadataFilters> {
+pub(crate) fn metadata_filters(args: &Args) -> ToolResult<MetadataFilters> {
     let s = |key: &str| optional_string(args, key);
     let mut entities = conditions(args, "entities", "kind")?;
     if let Some(kind) = s("hasEntity") {
@@ -92,7 +92,7 @@ fn metadata_filters(args: &Args) -> ToolResult<MetadataFilters> {
 }
 
 // The filters of search_indexed_emails.
-fn search_input(args: &Args) -> ToolResult<SearchEmailsInput> {
+pub(crate) fn search_input(args: &Args) -> ToolResult<SearchEmailsInput> {
     let s = |key: &str| optional_string(args, key);
     Ok(SearchEmailsInput {
         query: s("query"),

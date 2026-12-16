@@ -30,12 +30,13 @@ Ask in your own words:
 - "Show me the emails from Northwind this month."
 - "Show me the invoice from Northwind."
 - "Show me unread mail with attachments."
+- "Show me what my invoice watch caught."
 
 Claude calls one of two tools (`get_email_excerpt`, below, reads a passage you commented on):
 
 | Tool | Shows | Data |
 |---|---|---|
-| `show_mailbox` | A list | Without filters, the newest mail of a folder (`INBOX` by default), read from Bridge. With any of `query`, `from`, `to`, `subject`, `label`, `senderDomain`, `isRead`, `isStarred`, `hasAttachment`, `dateFrom` or `dateTo`, a search of the local index, like `search_indexed_emails`. Up to 100 messages; "Load more" pages. |
+| `show_mailbox` | A list | Without filters, the newest mail of a folder (`INBOX` by default), read from Bridge. With any of `query`, `from`, `to`, `subject`, `label`, `senderDomain`, `isRead`, `isStarred`, `hasAttachment`, `dateFrom` or `dateTo`, a search of the local index, like `search_indexed_emails`. Up to 100 messages; "Load more" pages. With `watchId`, the matches of a [mail watch](mail-watches.md): its filters over mail that arrived after it was created. |
 | `show_email` | One message | What `get_email_by_id` returns. The model reads the body capped at 20,000 characters (`maxBodyLength`); the viewer shows all of it. |
 
 In the list:

@@ -20,6 +20,7 @@ pub mod draft_store;
 pub mod enrich;
 pub mod event_log;
 pub mod grant;
+pub mod mail_watch;
 pub mod reply_reminder;
 pub mod rules;
 pub mod sieve_export;

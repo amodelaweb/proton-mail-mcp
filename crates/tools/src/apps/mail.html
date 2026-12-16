@@ -473,7 +473,7 @@ async function addLabel(ids) {
 // ---- Mailbox ----
 function mailboxTitle(box) {
   const filters = (box && box.mailbox && box.mailbox.filters) || {};
-  const parts = [];
+  const parts = filters.watchId ? ["Watch matches"] : [];
   if (filters.query) parts.push(`“${plain(filters.query)}”`);
   for (const key of ["from", "to", "subject", "label", "senderDomain"]) if (filters[key]) parts.push(`${key}: ${plain(filters[key])}`);
   if (filters.isRead === false) parts.push("unread");
@@ -569,7 +569,7 @@ function showMailbox(box) {
   });
   const filters = (box.mailbox && box.mailbox.filters) || {};
   const more = box.hasMore ? h("div", { class: "more" }, [button("Load more", null, () => {
-    const next = { ...filters, limit: Math.min(100, ((box.mailbox && box.mailbox.limit) || 25) + 25) };
+    const next = { ...(filters.watchId ? { watchId: filters.watchId } : filters), limit: Math.min(100, ((box.mailbox && box.mailbox.limit) || 25) + 25) };
     if (box.mailbox && box.mailbox.source === "get_emails") { next.offset = (filters.offset || 0); next.limit = Math.min(100, emails.length + 25); }
     loadMailbox(next);
   })]) : null;
@@ -591,7 +591,8 @@ async function loadMailbox(args) {
 }
 function refreshMailbox() {
   const box = state.mailbox;
-  const filters = (box && box.mailbox && box.mailbox.filters) || state.input || {};
+  const known = (box && box.mailbox && box.mailbox.filters) || state.input || {};
+  const filters = known.watchId ? { watchId: known.watchId } : known;
   return loadMailbox({ ...filters, limit: (box && box.mailbox && box.mailbox.limit) || 25 });
 }
 
