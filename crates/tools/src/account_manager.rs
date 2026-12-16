@@ -1,6 +1,6 @@
 //! `services/account-manager.ts`: one complete, isolated service stack per configured account (its own IMAP/SMTP
 //! connection and data directory), the hooks that run after each sync (new-mail events, the autoresponder, due
-//! reminders, the rules), and routing by slug or address.
+//! reminders, the rules, the mail watches), and routing by slug or address.
 
 use std::collections::{BTreeMap, HashMap};
 use std::path::Path;
@@ -447,6 +447,26 @@ fn build_account_bundle(account: &AccountConfig, base: &ProtonMailConfig) -> Arc
         }
         .boxed()
     }));
+    // Mail watches look at the index, so mail another refresh indexed first is still seen.
+    let weak: Weak<AccountBundle> = Arc::downgrade(&bundle);
+    bundle
+        .background_sync
+        .add_new_mail_handler(Arc::new(move |_| {
+            let weak = weak.clone();
+            async move {
+                if let Some(bundle) = weak.upgrade()
+                    && let Err(error) = crate::watches::evaluate_watches(&bundle).await
+                {
+                    logger().warn(
+                        "Mail watches could not be checked",
+                        "MailWatch",
+                        Some(json!({ "account": bundle.account.slug, "error": error.to_string() })),
+                    );
+                }
+                Ok(())
+            }
+            .boxed()
+        }));
     bundle
 }
 

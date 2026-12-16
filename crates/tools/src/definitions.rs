@@ -9,7 +9,7 @@ use rmcp::model::Tool;
 const TOOLS_JSON: &str = include_str!("tools.json");
 
 /// Tools added after parity (ADR-009 to ADR-014), one file per feature, listed after the reference's tools.
-const EXTENSION_JSON: [(&str, &str); 4] = [
+const EXTENSION_JSON: [(&str, &str); 5] = [
     ("search", include_str!("tools_ext/search.json")),
     (
         "contact_lists",
@@ -17,6 +17,7 @@ const EXTENSION_JSON: [(&str, &str); 4] = [
     ),
     ("filing", include_str!("tools_ext/filing.json")),
     ("graph", include_str!("tools_ext/graph.json")),
+    ("watches", include_str!("tools_ext/watches.json")),
 ];
 
 /// Every tool: the reference's, in its order and with its hand-written input schemas, then the extensions.
@@ -144,6 +145,8 @@ pub const READER_TOOL_NAMES: &[&str] = &[
     "list_grants",
     "get_events",
     "wait_for_mailbox_changes",
+    "list_mail_watches",
+    "wait_for_mail_match",
     "get_connection_status",
     "get_runtime_status",
     "list_accounts",

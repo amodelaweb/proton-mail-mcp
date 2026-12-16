@@ -90,7 +90,7 @@ Setup also starts indexing your mail in the background. You can close it any tim
 
 ## What Claude can do
 
-141 tools. The main ones:
+145 tools. The main ones:
 
 - **Read and search:** `search_mail`, `get_email_content` (clean text, with button links)
 - **Threads:** `get_threads`, `get_thread_graph`, `get_related_emails`
@@ -99,6 +99,7 @@ Setup also starts indexing your mail in the background. You can close it any tim
 - **Write:** `create_draft`, `create_reply_draft`, `send_email`, `schedule_draft`
 - **Contacts:** `get_contacts`, contact lists, `send_to_contact_list`
 - **Attachments:** `get_attachment_text` (PDF, Office, images with built-in OCR)
+- **Watch for mail:** `create_mail_watch`, `wait_for_mail_match` (returns sign-in codes and links), and MCP events for new mail. See [docs/mail-watches.md](docs/mail-watches.md), [docs/mail-events.md](docs/mail-events.md)
 - **Health:** `run_doctor`, `get_index_status`
 
 Full list: [docs/cli.md](docs/cli.md). Every tool also works from the terminal: `proton-mail-mcp tool <name>`.
