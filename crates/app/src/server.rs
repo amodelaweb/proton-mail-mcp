@@ -11,11 +11,12 @@ use pmb_core::{
 use rmcp::{
     ErrorData, RoleServer, ServerHandler, ServiceExt,
     model::{
-        CallToolRequestParams, CallToolResponse, CallToolResult, ContentBlock, ErrorCode,
-        GetPromptRequestParams, GetPromptResponse, GetPromptResult, Implementation, JsonObject,
-        ListPromptsResult, ListResourceTemplatesResult, ListResourcesResult, ListToolsResult,
-        PaginatedRequestParams, Prompt, PromptMessage, ProtocolVersion, ReadResourceRequestParams,
-        ReadResourceResponse, ReadResourceResult, Resource, Role, ServerCapabilities, ServerConfig,
+        CallToolRequestParams, CallToolResponse, CallToolResult, ContentBlock, CustomRequest,
+        CustomResult, ErrorCode, ExtensionCapabilities, GetPromptRequestParams, GetPromptResponse,
+        GetPromptResult, Implementation, JsonObject, ListPromptsResult,
+        ListResourceTemplatesResult, ListResourcesResult, ListToolsResult, PaginatedRequestParams,
+        Prompt, PromptMessage, ProtocolVersion, ReadResourceRequestParams, ReadResourceResponse,
+        ReadResourceResult, Resource, Role, ServerCapabilities, ServerConfig,
         SubscribeRequestParams, UnsubscribeRequestParams,
     },
     service::{Peer, RequestContext},
@@ -61,6 +62,20 @@ pub trait ToolDispatcher: Send + Sync + 'static {
 
     /// The client unsubscribed or went away.
     fn unsubscribe_events(&self) -> impl Future<Output = ()> + Send;
+
+    /// MCP extensions this dispatcher implements (SEP-1724), advertised in `capabilities.extensions`.
+    fn extensions(&self) -> ExtensionCapabilities {
+        ExtensionCapabilities::new()
+    }
+
+    /// A request no core method covers (the Events extension's `events/*`); `None` answers Method not found.
+    fn custom_request(
+        &self,
+        _request: CustomRequest,
+        _ctx: RequestContext<RoleServer>,
+    ) -> impl Future<Output = Option<Result<CustomResult, ErrorData>>> + Send {
+        std::future::ready(None)
+    }
 }
 
 /// The reference's server without credentials: it lists its tools and
@@ -201,16 +216,19 @@ impl<D: ToolDispatcher> ServerHandler for McpServer<D> {
             return ServerConfig::new(ServerCapabilities::builder().enable_tools().build())
                 .with_server_info(info);
         }
-        ServerConfig::new(
-            ServerCapabilities::builder()
-                .enable_tools()
-                .enable_resources()
-                .enable_resources_subscribe()
-                .enable_prompts()
-                .build(),
-        )
-        .with_server_info(info)
-        .with_instructions(build_server_instructions(self.toolset))
+        let mut capabilities = ServerCapabilities::builder()
+            .enable_tools()
+            .enable_resources()
+            .enable_resources_subscribe()
+            .enable_prompts()
+            .build();
+        let extensions = self.dispatcher.extensions();
+        if !extensions.is_empty() {
+            capabilities.extensions = Some(extensions);
+        }
+        ServerConfig::new(capabilities)
+            .with_server_info(info)
+            .with_instructions(build_server_instructions(self.toolset))
     }
 
     // research/mcp-sdk.md T5: 2026-07-28 refuses server-to-client requests (elicitation) and resources/subscribe.
@@ -427,6 +445,24 @@ impl<D: ToolDispatcher> ServerHandler for McpServer<D> {
             .read_resource(&request.uri, ctx)
             .await?
             .into())
+    }
+
+    async fn on_custom_request(
+        &self,
+        request: CustomRequest,
+        ctx: RequestContext<RoleServer>,
+    ) -> Result<CustomResult, ErrorData> {
+        let method = request.method.clone();
+        if self.configured
+            && let Some(answer) = self.dispatcher.custom_request(request, ctx).await
+        {
+            return answer;
+        }
+        Err(ErrorData::new(
+            ErrorCode::METHOD_NOT_FOUND,
+            format!("Method not found: {method}"),
+            None,
+        ))
     }
 
     // Only protonmail://events can be subscribed to. Nothing is listened to or sent until a client does.

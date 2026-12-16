@@ -2,6 +2,7 @@
 //! in the cleaned text, and the normalized header list with derived fields. Pure functions; nothing is fetched.
 
 mod clean;
+mod codes;
 mod entities;
 mod headers;
 mod html;
@@ -11,6 +12,7 @@ pub mod types;
 use chrono::{DateTime, Utc};
 
 pub use clean::clean_text_body;
+pub use codes::verification_codes;
 pub use entities::{EntityContext, extract_entities};
 pub use headers::{normalize_headers, summarize_headers};
 pub use html::{HtmlContent, html_content};

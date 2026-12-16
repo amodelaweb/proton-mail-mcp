@@ -224,6 +224,15 @@ fn assert_matches_contract(binary: &str) {
         }
     }
 
+    // Capabilities added after parity: the MCP Events extension (ADR-022).
+    let extensions = actual["initialize"]["capabilities"]
+        .as_object_mut()
+        .and_then(|capabilities| capabilities.remove("extensions"));
+    assert_eq!(
+        extensions,
+        Some(json!({ "io.modelcontextprotocol/events": {} }))
+    );
+
     let relaxed = |path: &str| {
         matches!(
             path,
