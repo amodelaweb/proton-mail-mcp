@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.3.1](https://github.com/amodelaweb/proton-mail-mcp/compare/v1.3.0...v1.3.1) (2026-12-16)
+
+
+### ⚡ Performance
+
+* fast reads for search and labels ([#27](https://github.com/amodelaweb/proton-mail-mcp/issues/27)) ([efda2b3](https://github.com/amodelaweb/proton-mail-mcp/commit/efda2b3a1c849f87b28bdd071a8fce0f6f15eccc))
+
 ## [1.3.0](https://github.com/amodelaweb/proton-mail-mcp/compare/v1.2.0...v1.3.0) (2026-12-16)
 
 
