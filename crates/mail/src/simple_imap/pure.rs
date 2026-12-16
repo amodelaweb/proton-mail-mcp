@@ -38,6 +38,17 @@ pub const HARD_IDLE_TIMEOUT_GRACE_MS: u64 = 5_000;
 /// Bound of one item of a bulk operation, and of a single-message operation: a round trip wedged behind connection
 /// churn becomes a reported failure, and the connection is reset for the next one.
 pub const BULK_ITEM_TIMEOUT_MS: u64 = 30_000;
+/// A message read waits this long for the main connection, then takes whichever of it and the label connections
+/// frees first: a long command (or one Bridge never answers) on the main connection never holds a read for long.
+pub const READ_CONN_WAIT_MS: u64 = 1_000;
+/// A read that finds a command another caller gave up on still unanswered waits this long for it, then drops that
+/// connection and opens a new one instead of inheriting the wait (up to the socket timeout).
+pub const READ_SETTLE_MS: u64 = 2_000;
+/// A read's FETCH that Bridge has not answered in this long is taken as hung: its connection is dropped and the read
+/// is tried once more on a fresh one (Bridge answers a message read in 1.5 s; the read's whole budget is 30 s).
+pub const READ_HANG_MS: u64 = 10_000;
+/// A sync fetches its window this many UIDs at a time, and pauses between them while a read runs.
+pub const SYNC_FETCH_CHUNK: u32 = 25;
 /// FIFO bound of the message cache.
 pub const MAX_MESSAGE_CACHE_SIZE: usize = 5000;
 /// How long the folder list is trusted: folders made elsewhere show up within this.
