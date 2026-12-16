@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.3.0](https://github.com/amodelaweb/proton-mail-mcp/compare/v1.2.0...v1.3.0) (2026-12-16)
+
+
+### ✨ Features
+
+* **mcp:** support MCP 2026-07-28 beside older revisions ([#22](https://github.com/amodelaweb/proton-mail-mcp/issues/22)) ([57a6114](https://github.com/amodelaweb/proton-mail-mcp/commit/57a6114e124ffb3beab7159dc8d508c9fc03f034))
+
 ## [1.2.0](https://github.com/amodelaweb/proton-mail-mcp/compare/v1.1.1...v1.2.0) (2026-12-16)
 
 
