@@ -199,6 +199,14 @@ fn assert_matches_contract(binary: &str) {
     .unwrap();
     // The contract was captured from 2.22.1; the port reports its own version.
     expected["initialize"]["serverInfo"]["version"] = json!(env!("CARGO_PKG_VERSION"));
+    // The MCP Apps extension (docs/mcp-apps.md) is declared on top of the reference's capabilities.
+    let extensions = actual["initialize"]["capabilities"]
+        .as_object_mut()
+        .and_then(|capabilities| capabilities.remove("extensions"));
+    assert_eq!(
+        extensions,
+        Some(json!({ "io.modelcontextprotocol/ui": {} }))
+    );
 
     // Tools added after parity (ADR-009 to ADR-014) come after the reference's, with names of their own; the
     // reference's tools must still be exactly as captured, in order.
@@ -252,6 +260,66 @@ fn assert_matches_contract(binary: &str) {
 #[test]
 fn the_surface_equals_the_contract_from_the_mcp_command() {
     assert_matches_contract(MCP_BIN);
+}
+
+fn tool<'a>(tools: &'a Value, name: &str) -> Option<&'a Value> {
+    tools["result"]["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|tool| tool["name"] == name)
+}
+
+#[test]
+fn the_mail_app_is_linked_only_for_a_client_that_renders_mcp_apps() {
+    let home = tempfile::tempdir().unwrap();
+    let creds = credentials(home.path());
+    let env: Vec<(&str, &str)> = creds.iter().map(|(k, v)| (*k, v.as_str())).collect();
+
+    let mut plain = Server::start(&mut command(MCP_BIN, home.path(), &env));
+    plain.initialize("2025-06-18");
+    let tools = plain.request("tools/list", json!({}));
+    let show = tool(&tools, "show_email").unwrap();
+    assert!(show.get("_meta").is_none(), "{show}");
+    assert!(tool(&tools, "show_mailbox").unwrap().get("_meta").is_none());
+    assert!(tool(&tools, "get_email_view").is_none());
+    drop(plain);
+
+    let mut app = Server::start(&mut command(MCP_BIN, home.path(), &env));
+    app.request(
+        "initialize",
+        json!({
+            "protocolVersion": "2025-11-25",
+            "capabilities": { "extensions": { "io.modelcontextprotocol/ui": { "mimeTypes": ["text/html;profile=mcp-app"] } } },
+            "clientInfo": { "name": "apps-host", "version": "0" },
+        }),
+    );
+    app.send(&json!({ "jsonrpc": "2.0", "method": "notifications/initialized" }));
+    let tools = app.request("tools/list", json!({}));
+    for name in ["show_email", "show_mailbox", "get_email_view"] {
+        assert_eq!(
+            tool(&tools, name).unwrap()["_meta"]["ui"]["resourceUri"],
+            "ui://proton-mail-mcp/mail.html",
+            "{name}"
+        );
+    }
+    assert_eq!(
+        tool(&tools, "get_email_view").unwrap()["_meta"]["ui"]["visibility"],
+        json!(["app"])
+    );
+    let read = app.request(
+        "resources/read",
+        json!({ "uri": "ui://proton-mail-mcp/mail.html" }),
+    );
+    let content = &read["result"]["contents"][0];
+    assert_eq!(content["mimeType"], "text/html;profile=mcp-app");
+    assert_eq!(content["_meta"]["ui"]["prefersBorder"], true);
+    assert!(
+        content["text"]
+            .as_str()
+            .unwrap()
+            .starts_with("<!DOCTYPE html>")
+    );
 }
 
 #[test]

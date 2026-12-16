@@ -35,6 +35,7 @@ pub mod js;
 pub mod logger;
 pub mod mail_print;
 pub mod mail_security;
+pub mod mail_view;
 pub mod own_record;
 pub mod package_info;
 pub mod recipient_match;

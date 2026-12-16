@@ -5,6 +5,7 @@ pub mod claude_desktop;
 pub mod cli;
 pub mod commands;
 pub mod http;
+pub use pmb_tools::apps;
 pub use pmb_tools::definitions;
 pub mod mail_prompts;
 pub mod oauth;

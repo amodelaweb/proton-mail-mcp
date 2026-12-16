@@ -1,0 +1,909 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="referrer" content="no-referrer">
+<title>Mail</title>
+<style>
+:root {
+  color-scheme: light dark;
+  --bg: var(--color-background-primary, #ffffff);
+  --bg-2: var(--color-background-secondary, #f6f7f9);
+  --bg-3: var(--color-background-tertiary, #eceef2);
+  --fg: var(--color-text-primary, #1b1f24);
+  --fg-2: var(--color-text-secondary, #59636e);
+  --fg-3: var(--color-text-tertiary, #818b96);
+  --line: var(--color-border-primary, #dfe2e6);
+  --line-2: var(--color-border-secondary, #eceef1);
+  --accent: var(--color-text-info, #2f5bd3);
+  --accent-bg: var(--color-background-info, #eaf0ff);
+  --danger: var(--color-text-danger, #b42318);
+  --danger-bg: var(--color-background-danger, #fdecea);
+  --warn-bg: var(--color-background-warning, #fff6dd);
+  --warn: var(--color-text-warning, #7a5300);
+  --ring: var(--color-ring-primary, #2f5bd3);
+  --radius: var(--border-radius-md, 8px);
+  --radius-lg: var(--border-radius-lg, 12px);
+  --font: var(--font-sans, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif);
+  --mono: var(--font-mono, ui-monospace, SFMono-Regular, Menlo, Consolas, monospace);
+}
+:root[data-theme="dark"] {
+  --bg: var(--color-background-primary, #1c1d20);
+  --bg-2: var(--color-background-secondary, #232428);
+  --bg-3: var(--color-background-tertiary, #2c2e33);
+  --fg: var(--color-text-primary, #ececef);
+  --fg-2: var(--color-text-secondary, #a9adb6);
+  --fg-3: var(--color-text-tertiary, #80858f);
+  --line: var(--color-border-primary, #3a3c42);
+  --line-2: var(--color-border-secondary, #2f3136);
+  --accent: var(--color-text-info, #8fb0ff);
+  --accent-bg: var(--color-background-info, #26314d);
+  --danger: var(--color-text-danger, #ff8a80);
+  --danger-bg: var(--color-background-danger, #4a2523);
+  --warn-bg: var(--color-background-warning, #3d3320);
+  --warn: var(--color-text-warning, #f2c66d);
+  --ring: var(--color-ring-primary, #8fb0ff);
+}
+* { box-sizing: border-box; }
+html, body { margin: 0; background: var(--bg); color: var(--fg); font: 14px/1.45 var(--font); }
+button, input, textarea, select { font: inherit; color: inherit; }
+:focus-visible { outline: 2px solid var(--ring); outline-offset: 2px; }
+.sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
+.app { display: flex; flex-direction: column; min-height: 120px; }
+.bar { display: flex; align-items: center; gap: 6px; padding: 8px 12px; border-bottom: 1px solid var(--line); background: var(--bg); position: sticky; top: 0; z-index: 2; flex-wrap: wrap; }
+.bar h1 { font-size: 15px; font-weight: 600; margin: 0 8px 0 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 40ch; }
+.bar .count { color: var(--fg-2); font-size: 12px; }
+.spacer { flex: 1; }
+.btn { display: inline-flex; align-items: center; gap: 6px; height: 30px; padding: 0 10px; border: 1px solid var(--line); border-radius: var(--radius); background: var(--bg); cursor: pointer; white-space: nowrap; }
+.btn:hover:not([aria-disabled="true"]) { background: var(--bg-2); }
+.btn[aria-disabled="true"] { opacity: .45; cursor: not-allowed; }
+.btn.primary { background: var(--accent); border-color: var(--accent); color: var(--bg); }
+.btn.danger { color: var(--danger); }
+.btn.icon { width: 30px; padding: 0; justify-content: center; }
+.btn svg, .icon-svg { width: 16px; height: 16px; flex: none; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
+.group { display: inline-flex; gap: 4px; }
+.notice { margin: 8px 12px 0; padding: 8px 12px; border-radius: var(--radius); background: var(--bg-2); color: var(--fg-2); font-size: 13px; display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+.notice.warn { background: var(--warn-bg); color: var(--warn); }
+.notice.danger { background: var(--danger-bg); color: var(--danger); }
+/* Mailbox */
+.list { list-style: none; margin: 0; padding: 0; }
+.row { display: grid; grid-template-columns: 24px 24px 36px minmax(0, 11rem) minmax(0, 1fr) auto; align-items: center; gap: 8px; padding: 8px 12px; border-bottom: 1px solid var(--line-2); cursor: pointer; }
+.row:hover { background: var(--bg-2); }
+.row[aria-selected="true"] { background: var(--accent-bg); }
+.row:focus-visible { outline-offset: -2px; }
+.row .who, .row .subject { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.row.unread .who, .row.unread .subject-text { font-weight: 650; }
+.row .snippet { color: var(--fg-2); }
+.row .meta { display: flex; align-items: center; gap: 6px; color: var(--fg-2); font-size: 12px; white-space: nowrap; }
+.row.unread .meta time { color: var(--fg); font-weight: 600; }
+.dot { width: 8px; height: 8px; border-radius: 50%; background: var(--accent); display: inline-block; }
+.star { background: none; border: 0; padding: 2px; cursor: pointer; color: var(--fg-3); border-radius: 4px; display: inline-flex; }
+.star[aria-pressed="true"] { color: #e3a008; }
+.star[aria-pressed="true"] svg { fill: currentColor; }
+.star[aria-disabled="true"] { cursor: not-allowed; opacity: .6; }
+.check { width: 16px; height: 16px; accent-color: var(--accent); margin: 0; }
+.avatar { width: 32px; height: 32px; border-radius: 50%; display: inline-flex; align-items: center; justify-content: center; font-size: 13px; font-weight: 600; color: #fff; flex: none; user-select: none; }
+.avatar.lg { width: 40px; height: 40px; font-size: 15px; }
+.empty { padding: 32px 12px; text-align: center; color: var(--fg-2); }
+.more { display: flex; justify-content: center; padding: 10px; }
+@media (max-width: 560px) {
+  .row { grid-template-columns: 24px 24px minmax(0, 1fr) auto; }
+  .row .avatar { display: none; }
+  .row .who { grid-column: 3; }
+  .row .subject { grid-column: 3 / span 2; grid-row: 2; }
+}
+/* Viewer */
+.viewer { padding: 0 0 12px; }
+.head { padding: 14px 16px 10px; }
+.head h2 { font-size: 19px; line-height: 1.3; font-weight: 600; margin: 0 0 8px; overflow-wrap: anywhere; }
+.chips { display: flex; gap: 6px; flex-wrap: wrap; margin-bottom: 10px; }
+.chip { font-size: 11.5px; padding: 1px 8px; border-radius: 999px; background: var(--bg-3); color: var(--fg-2); }
+.sender { display: flex; gap: 10px; align-items: flex-start; }
+.sender .names { min-width: 0; flex: 1; }
+.sender .name { font-weight: 600; overflow-wrap: anywhere; }
+.sender .addr { color: var(--fg-2); font-size: 13px; overflow-wrap: anywhere; }
+.sender time { color: var(--fg-2); font-size: 12.5px; white-space: nowrap; }
+.recipients { margin-top: 4px; font-size: 12.5px; color: var(--fg-2); overflow-wrap: anywhere; }
+.recipients summary { cursor: pointer; width: fit-content; }
+.recipients dl { display: grid; grid-template-columns: auto 1fr; gap: 2px 10px; margin: 6px 0 0; }
+.recipients dt { color: var(--fg-3); }
+.recipients dd { margin: 0; }
+.actions { display: flex; gap: 6px; flex-wrap: wrap; padding: 0 16px 10px; }
+.frame-wrap { margin: 0 12px; border: 1px solid var(--line); border-radius: var(--radius-lg); overflow: hidden; background: #fff; }
+.frame-wrap iframe { display: block; width: 100%; height: 560px; border: 0; background: #fff; }
+:root[data-mode="fullscreen"] .frame-wrap iframe { height: calc(100vh - 260px); min-height: 420px; }
+.section { margin: 12px 16px 0; }
+.section h3 { font-size: 12px; text-transform: uppercase; letter-spacing: .04em; color: var(--fg-2); margin: 0 0 6px; font-weight: 600; }
+.files { display: grid; grid-template-columns: repeat(auto-fill, minmax(380px, 1fr)); gap: 8px; }
+.file { display: flex; gap: 10px; align-items: center; padding: 8px 10px; border: 1px solid var(--line); border-radius: var(--radius); min-width: 0; }
+.file .fname { font-weight: 500; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.file .fsize { color: var(--fg-2); font-size: 12px; }
+.file .finfo { flex: 1; min-width: 0; }
+.links { margin: 0; padding: 0; list-style: none; display: grid; gap: 2px; }
+.links button { all: unset; cursor: pointer; display: flex; gap: 8px; padding: 4px 6px; border-radius: 6px; width: 100%; box-sizing: border-box; }
+.links button:hover { background: var(--bg-2); }
+.links button:focus-visible { outline: 2px solid var(--ring); }
+.links .n { color: var(--fg-3); min-width: 2.2em; text-align: right; font-variant-numeric: tabular-nums; }
+.links .host { font-weight: 500; }
+.links .url { color: var(--fg-2); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; flex: 1; font-family: var(--mono); font-size: 12px; }
+/* Ask Claude */
+.asks { display: flex; gap: 6px; flex-wrap: wrap; align-items: center; padding: 10px 16px; }
+.asks-label { font-size: 12px; font-weight: 600; color: var(--fg-2); margin-right: 2px; }
+.asks .btn { height: 26px; font-size: 12.5px; border-radius: 999px; }
+.modes { display: inline-flex; gap: 4px; margin: 0 12px 8px; }
+.modes .btn { height: 26px; font-size: 12.5px; }
+.modes .btn[aria-pressed="true"] { background: var(--bg-3); font-weight: 600; }
+.textwrap { position: relative; margin: 0 12px; }
+.textview { white-space: pre-wrap; overflow-wrap: anywhere; border: 1px solid var(--line); border-radius: var(--radius-lg); padding: 16px; max-height: 560px; overflow: auto; line-height: 1.6; }
+.textview::selection { background: var(--accent-bg); }
+.float { position: absolute; z-index: 3; box-shadow: var(--shadow-md, 0 4px 12px rgba(0,0,0,.18)); }
+.quote { margin: 0 0 10px; padding: 6px 10px; border-left: 3px solid var(--line); color: var(--fg-2); white-space: pre-wrap; max-height: 160px; overflow: auto; font-size: 13px; }
+[hidden] { display: none !important; }
+/* Compose */
+.compose { margin: 12px 12px 0; border: 1px solid var(--line); border-radius: var(--radius-lg); padding: 12px; display: grid; gap: 8px; background: var(--bg); }
+.compose h3 { margin: 0; font-size: 14px; }
+.field { display: grid; grid-template-columns: 3.5rem 1fr; align-items: center; gap: 8px; }
+.field label { color: var(--fg-2); font-size: 13px; }
+.field input, .compose textarea, dialog input { width: 100%; padding: 6px 8px; border: 1px solid var(--line); border-radius: 6px; background: var(--bg); }
+.compose textarea { min-height: 140px; resize: vertical; line-height: 1.5; }
+.compose .row-end { display: flex; gap: 8px; justify-content: flex-end; flex-wrap: wrap; align-items: center; }
+.compose .hint { color: var(--fg-2); font-size: 12px; margin-right: auto; }
+/* Dialogs & status */
+dialog { border: 1px solid var(--line); border-radius: var(--radius-lg); background: var(--bg); color: var(--fg); padding: 16px; width: min(440px, calc(100vw - 32px)); box-shadow: var(--shadow-lg, 0 10px 30px rgba(0,0,0,.2)); }
+dialog::backdrop { background: rgba(0,0,0,.35); }
+dialog h2 { font-size: 15px; margin: 0 0 8px; }
+dialog p { margin: 0 0 12px; overflow-wrap: anywhere; white-space: pre-line; }
+dialog .url { font-family: var(--mono); font-size: 12.5px; background: var(--bg-2); padding: 8px; border-radius: 6px; word-break: break-all; }
+dialog .choices { max-height: 260px; overflow: auto; margin: 8px 0 12px; display: grid; gap: 2px; }
+dialog .choices button { all: unset; cursor: pointer; padding: 6px 8px; border-radius: 6px; overflow-wrap: anywhere; }
+dialog .choices button:hover, dialog .choices button:focus-visible { background: var(--bg-2); outline: none; box-shadow: inset 0 0 0 2px var(--ring); }
+dialog pre { white-space: pre-wrap; max-height: 50vh; overflow: auto; background: var(--bg-2); padding: 8px; border-radius: 6px; font-size: 12.5px; }
+dialog .end { display: flex; justify-content: flex-end; gap: 8px; }
+.status { position: fixed; bottom: 12px; left: 50%; transform: translateX(-50%); background: var(--fg); color: var(--bg); padding: 8px 14px; border-radius: 999px; font-size: 13px; max-width: calc(100vw - 24px); z-index: 10; }
+.status.error { background: var(--danger); }
+.status:empty { display: none; }
+.loading { padding: 32px; text-align: center; color: var(--fg-2); }
+@media (prefers-reduced-motion: no-preference) { .row, .btn { transition: background-color .12s; } }
+</style>
+</head>
+<body>
+<div class="app" id="app"><div class="loading" role="status">Loading…</div></div>
+<div class="status" id="status" role="status" aria-live="polite"></div>
+<dialog id="dialog" aria-labelledby="dialog-title"></dialog>
+<script>
+// @ts-check
+"use strict";
+// The mail app of proton-mail-mcp (docs/mcp-apps.md). Everything shown comes from the server's tool results; every
+// action is a tools/call through the host, so the server's modes, approvals and audit log apply. Text from a message
+// is only ever set as textContent; the body is the server-sanitized document in a sandboxed frame without scripts.
+
+/** @typedef {{name?: string|null, address?: string|null}} Address */
+
+const ICONS = {
+  back: '<path d="M15 18l-6-6 6-6"/>',
+  reply: '<path d="M9 17l-5-5 5-5"/><path d="M4 12h11a5 5 0 015 5v2"/>',
+  replyAll: '<path d="M7 17l-5-5 5-5"/><path d="M12 17l-5-5 5-5"/><path d="M7 12h8a5 5 0 015 5v2"/>',
+  forward: '<path d="M15 17l5-5-5-5"/><path d="M20 12H9a5 5 0 00-5 5v2"/>',
+  archive: '<rect x="3" y="4" width="18" height="5" rx="1"/><path d="M5 9v10a1 1 0 001 1h12a1 1 0 001-1V9"/><path d="M10 13h4"/>',
+  move: '<path d="M3 7a2 2 0 012-2h4l2 2h8a2 2 0 012 2v8a2 2 0 01-2 2H5a2 2 0 01-2-2z"/><path d="M12 11l3 3-3 3"/><path d="M8 14h7"/>',
+  label: '<path d="M3 12V4a1 1 0 011-1h8l9 9-9 9z"/><circle cx="7.5" cy="7.5" r="1.5"/>',
+  read: '<path d="M3 8l9 6 9-6"/><rect x="3" y="5" width="18" height="14" rx="2"/>',
+  unread: '<rect x="3" y="5" width="18" height="14" rx="2"/><path d="M3 8l9 6 9-6"/><circle cx="19" cy="5" r="3" fill="currentColor"/>',
+  star: '<path d="M12 3l2.8 5.7 6.2.9-4.5 4.4 1.1 6.2L12 17.3 6.4 20.2l1.1-6.2L3 9.6l6.2-.9z"/>',
+  trash: '<path d="M4 7h16"/><path d="M10 11v6M14 11v6"/><path d="M6 7l1 13h10l1-13"/><path d="M9 7V4h6v3"/>',
+  refresh: '<path d="M20 11a8 8 0 10-2.3 5.7"/><path d="M20 4v7h-7"/>',
+  clip: '<path d="M21 11l-8.5 8.5a5 5 0 01-7-7L14 4a3.5 3.5 0 015 5l-8.5 8.5a2 2 0 01-3-3L15 7"/>',
+  file: '<path d="M14 3H6a1 1 0 00-1 1v16a1 1 0 001 1h12a1 1 0 001-1V8z"/><path d="M14 3v5h5"/>',
+  expand: '<path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5"/>',
+  image: '<rect x="3" y="4" width="18" height="16" rx="2"/><circle cx="9" cy="10" r="2"/><path d="M21 17l-5-5-9 8"/>',
+  shield: '<path d="M12 3l8 3v6c0 5-3.5 8-8 9-4.5-1-8-4-8-9V6z"/>',
+};
+
+// ---- DOM helpers (text only: nothing from a message is ever parsed as HTML here) ----
+/** @param {string} tag @param {Record<string, any>} [props] @param {(Node|string|null|undefined|false)[]} [children] */
+function h(tag, props = {}, children = []) {
+  const node = document.createElement(tag);
+  for (const [key, value] of Object.entries(props)) {
+    if (value === undefined || value === null || value === false) continue;
+    if (key === "class") node.className = value;
+    else if (key === "text") node.textContent = value;
+    else if (key.startsWith("on")) node.addEventListener(key.slice(2), value);
+    else node.setAttribute(key, value === true ? "" : String(value));
+  }
+  for (const child of children) {
+    if (child === null || child === undefined || child === false) continue;
+    node.append(typeof child === "string" ? document.createTextNode(child) : child);
+  }
+  return node;
+}
+/** @param {keyof typeof ICONS} name */
+function icon(name) {
+  const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+  svg.setAttribute("viewBox", "0 0 24 24");
+  svg.setAttribute("aria-hidden", "true");
+  svg.setAttribute("class", "icon-svg");
+  svg.innerHTML = ICONS[name]; // constant markup above, never message data
+  return svg;
+}
+/** A button that runs `run` unless disabled (then its reason is announced). */
+function button(label, iconName, run, opts = {}) {
+  const disabled = Boolean(opts.disabled);
+  const node = h("button", {
+    type: "button",
+    class: "btn" + (opts.kind ? " " + opts.kind : "") + (opts.iconOnly ? " icon" : ""),
+    "aria-label": opts.iconOnly ? label : undefined,
+    title: disabled && opts.disabled !== true ? opts.disabled : opts.title || (opts.iconOnly ? label : undefined),
+    "aria-disabled": disabled ? "true" : undefined,
+    onclick: (/** @type {Event} */ event) => {
+      event.stopPropagation();
+      if (disabled) { say(typeof opts.disabled === "string" ? opts.disabled : label + " is not available.", true); return; }
+      run(event);
+    },
+  }, [iconName ? icon(iconName) : null, opts.iconOnly ? null : label]);
+  return node;
+}
+
+// ---- Untrusted text ----
+// Spotlighting (boundary markers, datamarking) is for the model; the person reads the message as sent.
+function plain(value) {
+  if (value === null || value === undefined) return "";
+  return String(value)
+    .replace(/<<(?:END_)?UNTRUSTED_EMAIL_DATA id=[^>]*>>/g, "")
+    .replace(/\u02c6/g, "")
+    .trim();
+}
+const HUES = [210, 260, 330, 20, 140, 180, 290, 40, 100, 0];
+function avatar(person, large) {
+  const name = plain(person && (person.name || person.address)) || "?";
+  const words = name.replace(/[<>"@].*$/, "").split(/[\s._-]+/).filter(Boolean);
+  const initials = ((words[0] || name)[0] + (words.length > 1 ? words[words.length - 1][0] : "")).toUpperCase();
+  let hash = 0;
+  for (const ch of plain(person && person.address) || name) hash = (hash * 31 + ch.charCodeAt(0)) >>> 0;
+  const node = h("span", { class: "avatar" + (large ? " lg" : ""), "aria-hidden": "true", text: initials });
+  node.style.background = `hsl(${HUES[hash % HUES.length]} 45% 45%)`;
+  return node;
+}
+function who(person) {
+  if (!person) return "(unknown sender)";
+  return plain(person.name) || plain(person.address) || "(unknown sender)";
+}
+function fullAddress(person) {
+  const name = plain(person && person.name), address = plain(person && person.address);
+  return name && address ? `${name} <${address}>` : name || address;
+}
+function size(bytes) {
+  if (typeof bytes !== "number") return "";
+  const units = ["B", "KB", "MB", "GB"];
+  let value = bytes, unit = 0;
+  while (value >= 1024 && unit < units.length - 1) { value /= 1024; unit++; }
+  return `${value < 10 && unit ? value.toFixed(1) : Math.round(value)} ${units[unit]}`;
+}
+function when(value, long) {
+  const date = value ? new Date(value) : null;
+  if (!date || isNaN(date.getTime())) return "";
+  const opts = { timeZone: state.host.timeZone || undefined };
+  const locale = state.host.locale || undefined;
+  if (long) return date.toLocaleString(locale, { ...opts, dateStyle: "medium", timeStyle: "short" });
+  const now = new Date();
+  if (date.toDateString() === now.toDateString()) return date.toLocaleTimeString(locale, { ...opts, hour: "numeric", minute: "2-digit" });
+  if (date.getFullYear() === now.getFullYear()) return date.toLocaleDateString(locale, { ...opts, month: "short", day: "numeric" });
+  return date.toLocaleDateString(locale, { ...opts, year: "numeric", month: "short", day: "numeric" });
+}
+
+// ---- Host bridge (MCP Apps, JSON-RPC 2.0 over postMessage) ----
+const pending = new Map();
+let nextId = 1;
+function send(message) { window.parent.postMessage({ jsonrpc: "2.0", ...message }, "*"); }
+function request(method, params) {
+  const id = nextId++;
+  send({ id, method, params });
+  return new Promise((resolve, reject) => pending.set(id, { resolve, reject }));
+}
+function notify(method, params) { send({ method, params }); }
+window.addEventListener("message", (event) => {
+  if (event.source !== window.parent) return;
+  const message = event.data;
+  if (!message || message.jsonrpc !== "2.0") return;
+  if (message.id !== undefined && !message.method) {
+    const waiter = pending.get(message.id);
+    if (!waiter) return;
+    pending.delete(message.id);
+    if (message.error) waiter.reject(new Error(message.error.message || "The host refused the request."));
+    else waiter.resolve(message.result);
+    return;
+  }
+  switch (message.method) {
+    case "ui/notifications/tool-input": state.input = (message.params && message.params.arguments) || {}; break;
+    case "ui/notifications/tool-result": onToolResult(message.params || {}); break;
+    case "ui/notifications/tool-cancelled": render(h("div", { class: "empty", text: "The request was cancelled." })); break;
+    case "ui/notifications/host-context-changed": applyContext(message.params || {}); break;
+    case "ui/resource-teardown": case "ping": if (message.id !== undefined) send({ id: message.id, result: {} }); break;
+    default: if (message.id !== undefined) send({ id: message.id, error: { code: -32601, message: "Method not found" } });
+  }
+});
+
+/** tools/call through the host; a tool error becomes an exception carrying the server's message. */
+async function callTool(name, args) {
+  const result = await request("tools/call", { name, arguments: args });
+  const text = ((result && result.content) || []).filter((part) => part.type === "text").map((part) => part.text).join("\n");
+  if (result && result.isError) {
+    const error = new Error(plain(text) || `${name} failed.`);
+    // @ts-ignore
+    error.needsConfirmation = /confirm(ed|ation)/i.test(text) && /confirmed:\s*true/i.test(text);
+    throw error;
+  }
+  let data = result && result.structuredContent;
+  if (!data) { try { data = JSON.parse(text); } catch { data = null; } }
+  return { data, text };
+}
+
+const state = {
+  host: /** @type {any} */ ({}),
+  input: /** @type {any} */ ({}),
+  policy: /** @type {any} */ ({ canModify: true, canSend: true, reason: null }),
+  mailbox: /** @type {any} */ (null),
+  selected: new Set(),
+  email: /** @type {any} */ (null),
+  view: /** @type {any} */ (null),
+};
+
+function applyContext(context) {
+  state.host = { ...state.host, ...context };
+  const root = document.documentElement;
+  if (context.theme) root.dataset.theme = context.theme;
+  if (context.displayMode) root.dataset.mode = context.displayMode;
+  const variables = context.styles && context.styles.variables;
+  if (variables) for (const [name, value] of Object.entries(variables)) if (/^--[a-z0-9-]+$/.test(name) && typeof value === "string") root.style.setProperty(name, value);
+}
+
+let statusTimer = 0;
+function say(text, error) {
+  const node = /** @type {HTMLElement} */ (document.getElementById("status"));
+  node.className = "status" + (error ? " error" : "");
+  node.textContent = text;
+  clearTimeout(statusTimer);
+  statusTimer = window.setTimeout(() => { node.textContent = ""; }, error ? 7000 : 3500);
+}
+function render(node) {
+  const app = /** @type {HTMLElement} */ (document.getElementById("app"));
+  app.replaceChildren(node);
+}
+
+// ---- Dialogs (the host disables window.confirm) ----
+const dialog = /** @type {HTMLDialogElement} */ (document.getElementById("dialog"));
+function openDialog(title, body, buttons) {
+  return new Promise((resolve) => {
+    dialog.replaceChildren(h("h2", { id: "dialog-title", text: title }), ...body, h("div", { class: "end" }, buttons.map((b) =>
+      h("button", { type: "button", class: "btn" + (b.kind ? " " + b.kind : ""), text: b.label, onclick: () => { dialog.close(); resolve(b.value); } }))));
+    dialog.onclose = () => resolve(undefined);
+    dialog.showModal();
+    const focus = /** @type {HTMLElement|null} */ (dialog.querySelector("input, textarea, .choices button, .btn.primary, .btn"));
+    if (focus) focus.focus();
+  });
+}
+function confirmAction(title, text, label, danger) {
+  return openDialog(title, [h("p", { text })], [{ label: "Cancel", value: false }, { label, value: true, kind: danger ? "danger" : "primary" }]);
+}
+async function pick(title, loader) {
+  let items = [];
+  try { items = await loader(); } catch (error) { say(error.message, true); return undefined; }
+  return new Promise((resolve) => {
+    const list = h("div", { class: "choices", role: "listbox", "aria-label": title });
+    const filter = h("input", { type: "search", placeholder: "Filter…", "aria-label": "Filter" });
+    const fill = () => {
+      const query = /** @type {HTMLInputElement} */ (filter).value.toLowerCase();
+      list.replaceChildren(...items.filter((item) => item.toLowerCase().includes(query)).slice(0, 200).map((item) =>
+        h("button", { type: "button", role: "option", text: item, onclick: () => { dialog.close(); resolve(item); } })));
+    };
+    filter.addEventListener("input", fill);
+    filter.addEventListener("keydown", (event) => {
+      if (event.key === "Enter") { const first = /** @type {HTMLElement|null} */ (list.querySelector("button")); if (first) first.click(); }
+    });
+    fill();
+    openDialog(title, [filter, list], [{ label: "Cancel", value: undefined }]).then((value) => resolve(value));
+  });
+}
+const folderNames = async () => {
+  const { data, text } = await callTool("get_folders", {});
+  const rows = Array.isArray(data) ? data : (data && (data.folders || data.items)) || JSON.parse(text);
+  return rows.map((row) => plain(typeof row === "string" ? row : row.path || row.name)).filter(Boolean);
+};
+const labelNames = async () => {
+  const { data } = await callTool("get_labels", {});
+  return ((data && data.labels) || []).map((row) => plain(typeof row === "string" ? row : row.name || row.label || row.path)).filter(Boolean);
+};
+
+// ---- Actions: one tools/call per message, so each is approved, gated and audited like any other call ----
+async function run(name, args, describe) {
+  try {
+    return await callTool(name, args);
+  } catch (error) {
+    // @ts-ignore
+    if (error.needsConfirmation && await confirmAction("The server asks for confirmation", error.message, "Confirm", true)) {
+      return callTool(name, { ...args, confirmed: true });
+    }
+    throw new Error(`${describe}: ${error.message}`);
+  }
+}
+const ACTIONS = {
+  archive: { label: "Archive", icon: "archive", policy: "archive", tool: (id) => ["archive_email", { emailId: id }], removes: true },
+  trash: { label: "Trash", icon: "trash", policy: "trash", tool: (id) => ["trash_email", { emailId: id }], removes: true, confirm: true },
+  read: { label: "Mark read", icon: "read", policy: "mark_read", tool: (id) => ["mark_email_read", { emailId: id, isRead: true }] },
+  unread: { label: "Mark unread", icon: "unread", policy: "mark_unread", tool: (id) => ["mark_email_read", { emailId: id, isRead: false }] },
+  star: { label: "Star", icon: "star", policy: "star", tool: (id) => ["star_email", { emailId: id, isStarred: true }] },
+  unstar: { label: "Unstar", icon: "star", policy: "unstar", tool: (id) => ["star_email", { emailId: id, isStarred: false }] },
+};
+function blocked(policyName) {
+  const policy = state.policy || {};
+  if (policy.canModify === false) return policy.reason || "This session cannot change the mailbox.";
+  if (policyName && Array.isArray(policy.allowedActions) && !policy.allowedActions.includes(policyName)) return `The server's policy does not allow "${policyName}".`;
+  return false;
+}
+async function applyAction(key, ids, extra) {
+  const action = ACTIONS[key];
+  if (action.confirm && !(await confirmAction(`${action.label} ${ids.length > 1 ? ids.length + " messages" : "this message"}?`, "The server's own approval settings still apply.", action.label, true))) return false;
+  let done = 0;
+  for (const id of ids) {
+    const [tool, args] = action.tool(id, extra);
+    try { await run(tool, args, action.label); done++; } catch (error) { say(error.message, true); break; }
+  }
+  if (done) say(`${action.label}: ${done} message${done > 1 ? "s" : ""}.`);
+  return done === ids.length;
+}
+async function moveTo(ids) {
+  const folder = await pick("Move to folder", folderNames);
+  if (!folder) return false;
+  for (const id of ids) {
+    try { await run("move_email", { emailId: id, targetFolder: folder }, "Move"); } catch (error) { say(error.message, true); return false; }
+  }
+  say(`Moved to ${folder}.`);
+  return true;
+}
+async function addLabel(ids) {
+  const label = await pick("Add label", labelNames);
+  if (!label) return false;
+  for (const id of ids) {
+    try { await run("update_message_labels", { emailId: id, labelsToAdd: [label] }, "Label"); } catch (error) { say(error.message, true); return false; }
+  }
+  say(`Labelled ${label}.`);
+  return true;
+}
+
+// ---- Mailbox ----
+function mailboxTitle(box) {
+  const filters = (box && box.mailbox && box.mailbox.filters) || {};
+  const parts = [];
+  if (filters.query) parts.push(`“${plain(filters.query)}”`);
+  for (const key of ["from", "to", "subject", "label", "senderDomain"]) if (filters[key]) parts.push(`${key}: ${plain(filters[key])}`);
+  if (filters.isRead === false) parts.push("unread");
+  if (filters.isStarred === true) parts.push("starred");
+  if (filters.hasAttachment === true) parts.push("with attachments");
+  return parts.length ? parts.join(" · ") : plain(filters.folder) || "Inbox";
+}
+function showMailbox(box) {
+  state.mailbox = box;
+  state.policy = box.policy || state.policy;
+  state.view = "list";
+  const emails = box.emails || [];
+  const ids = () => [...state.selected];
+  const selection = h("span", { class: "count", "aria-live": "polite" });
+  const bulk = h("div", { class: "group", role: "group", "aria-label": "Actions on selected messages" });
+  const all = /** @type {HTMLInputElement} */ (h("input", { type: "checkbox", class: "check", "aria-label": "Select all" }));
+  const updateBulk = () => {
+    const count = state.selected.size;
+    selection.textContent = count ? `${count} selected` : `${emails.length}${box.hasMore ? "+" : ""} messages`;
+    all.checked = count > 0 && count === emails.length;
+    all.indeterminate = count > 0 && count < emails.length;
+    const after = (ok) => { if (ok) refreshMailbox(); };
+    bulk.replaceChildren(...(count ? [
+      ...["read", "unread", "star", "archive"].map((key) => button(ACTIONS[key].label, ACTIONS[key].icon, async () => after(await applyAction(key, ids())), { iconOnly: true, disabled: blocked(ACTIONS[key].policy) })),
+      button("Move", "move", async () => after(await moveTo(ids())), { iconOnly: true, disabled: blocked("move") }),
+      button("Label", "label", async () => after(await addLabel(ids())), { iconOnly: true, disabled: blocked(null) }),
+      button("Trash", "trash", async () => after(await applyAction("trash", ids())), { iconOnly: true, kind: "danger", disabled: blocked("trash") }),
+      button("Ask Claude", null, () => commentDialog(`Ask Claude about ${count} message${count > 1 ? "s" : ""}`, "", { emailIds: ids() },
+        PROMPT_BUTTONS.filter(([action]) => BULK_PROMPTS.includes(action)))),
+    ] : []));
+    updateContext(ids());
+  };
+  all.addEventListener("change", () => {
+    state.selected = all.checked ? new Set(emails.map((email) => email.id)) : new Set();
+    list.querySelectorAll(".row").forEach((row) => {
+      const on = state.selected.has(/** @type {HTMLElement} */ (row).dataset.id);
+      row.setAttribute("aria-selected", String(on));
+      /** @type {HTMLInputElement} */ (row.querySelector(".check")).checked = on;
+    });
+    updateBulk();
+  });
+  const list = h("ul", { class: "list", role: "listbox", "aria-label": "Messages", "aria-multiselectable": "true" });
+  emails.forEach((email, index) => {
+    const unread = email.isRead === false;
+    const check = /** @type {HTMLInputElement} */ (h("input", { type: "checkbox", class: "check", tabindex: "-1", "aria-label": "Select" }));
+    const toggle = () => {
+      if (state.selected.has(email.id)) state.selected.delete(email.id); else state.selected.add(email.id);
+      check.checked = state.selected.has(email.id);
+      row.setAttribute("aria-selected", String(check.checked));
+      updateBulk();
+    };
+    check.addEventListener("click", (event) => { event.stopPropagation(); toggle(); });
+    const starBlocked = blocked(email.isStarred ? "unstar" : "star");
+    const star = h("button", { type: "button", class: "star", tabindex: "-1", "aria-pressed": String(Boolean(email.isStarred)), "aria-label": email.isStarred ? "Unstar" : "Star", "aria-disabled": starBlocked ? "true" : undefined, title: starBlocked || undefined }, [icon("star")]);
+    star.addEventListener("click", async (event) => {
+      event.stopPropagation();
+      const key = email.isStarred ? "unstar" : "star";
+      const reason = blocked(ACTIONS[key].policy);
+      if (reason) { say(reason, true); return; }
+      if (await applyAction(key, [email.id])) { email.isStarred = !email.isStarred; star.setAttribute("aria-pressed", String(email.isStarred)); }
+    });
+    const row = h("li", {
+      class: "row" + (unread ? " unread" : ""), role: "option", tabindex: index === 0 ? "0" : "-1", "data-id": email.id,
+      "aria-selected": "false",
+      "aria-label": `${unread ? "Unread, " : ""}${who(email.from)}, ${plain(email.subject) || "(no subject)"}, ${when(email.date)}`,
+      onclick: () => openEmail(email.id),
+      onkeydown: (/** @type {KeyboardEvent} */ event) => {
+        const rows = [...list.querySelectorAll(".row")];
+        const at = rows.indexOf(row);
+        const go = (next) => { const target = /** @type {HTMLElement} */ (rows[Math.max(0, Math.min(rows.length - 1, next))]); if (target) { row.tabIndex = -1; target.tabIndex = 0; target.focus(); } };
+        if (event.key === "ArrowDown" || event.key === "j") { event.preventDefault(); go(at + 1); }
+        else if (event.key === "ArrowUp" || event.key === "k") { event.preventDefault(); go(at - 1); }
+        else if (event.key === "Home") { event.preventDefault(); go(0); }
+        else if (event.key === "End") { event.preventDefault(); go(rows.length - 1); }
+        else if (event.key === "Enter" || event.key === "o") { event.preventDefault(); openEmail(email.id); }
+        else if (event.key === " " || event.key === "x") { event.preventDefault(); toggle(); }
+        else if (event.key === "s") { event.preventDefault(); star.click(); }
+      },
+    }, [
+      check, star, avatar(email.from, false),
+      h("span", { class: "who", text: who(email.from) }),
+      h("span", { class: "subject" }, [
+        h("span", { class: "subject-text", text: plain(email.subject) || "(no subject)" }),
+        email.preview ? h("span", { class: "snippet", text: " — " + plain(email.preview) }) : null,
+      ]),
+      h("span", { class: "meta" }, [
+        email.hasAttachments ? h("span", { title: "Has attachments" }, [icon("clip"), h("span", { class: "sr-only", text: "Has attachments" })]) : null,
+        unread ? h("span", { class: "dot", title: "Unread" }) : null,
+        h("time", { datetime: email.date || "", text: when(email.date) }),
+      ]),
+    ]);
+    list.append(row);
+  });
+  const filters = (box.mailbox && box.mailbox.filters) || {};
+  const more = box.hasMore ? h("div", { class: "more" }, [button("Load more", null, () => {
+    const next = { ...filters, limit: Math.min(100, ((box.mailbox && box.mailbox.limit) || 25) + 25) };
+    if (box.mailbox && box.mailbox.source === "get_emails") { next.offset = (filters.offset || 0); next.limit = Math.min(100, emails.length + 25); }
+    loadMailbox(next);
+  })]) : null;
+  updateBulk();
+  render(h("div", { class: "mailbox" }, [
+    h("div", { class: "bar" }, [all, h("h1", { text: mailboxTitle(box) }), selection, h("span", { class: "spacer" }), bulk,
+      button("Refresh", "refresh", () => refreshMailbox(), { iconOnly: true })]),
+    state.policy.canModify === false ? h("div", { class: "notice warn", role: "note" }, [icon("shield"), state.policy.reason || "Read-only session."]) : null,
+    emails.length ? list : h("div", { class: "empty", text: "No messages here." }),
+    more,
+  ]));
+}
+async function loadMailbox(args) {
+  try {
+    const { data } = await callTool("show_mailbox", args);
+    state.selected = new Set();
+    showMailbox(data);
+  } catch (error) { say(error.message, true); }
+}
+function refreshMailbox() {
+  const box = state.mailbox;
+  const filters = (box && box.mailbox && box.mailbox.filters) || state.input || {};
+  return loadMailbox({ ...filters, limit: (box && box.mailbox && box.mailbox.limit) || 25 });
+}
+
+// ---- Handing work to Claude ----
+// A ui/message is a turn in the user's name, so its text is built by the server (prepare_chat_message) from fixed
+// words, the user's own instruction and ids only: nothing a sender wrote (subject, name, body, alt text) goes in.
+// The app sends that text unchanged; Claude reads the referenced mail through the tools, marked as untrusted.
+const PROMPT_BUTTONS = [
+  ["summarize", "Summarize"], ["reply", "Draft a reply"], ["actions", "Action items & dates"], ["file", "File it"],
+  ["unsubscribe", "Unsubscribe"], ["related", "Find related"], ["phishing", "Is this phishing?"],
+];
+const BULK_PROMPTS = ["summarize", "actions", "file", "phishing"];
+async function prepared(args) {
+  const { data } = await callTool("prepare_chat_message", args);
+  return String((data && data.text) || "");
+}
+async function postToChat(args) {
+  try {
+    const text = await prepared(args);
+    const result = await request("ui/message", { role: "user", content: [{ type: "text", text }] });
+    if (result && result.isError) throw new Error("Claude did not accept the message.");
+    say("Sent to Claude.");
+    return true;
+  } catch (error) { say(error.message, true); return false; }
+}
+let contextKey = "";
+async function updateContext(ids) {
+  const key = ids.join("\n");
+  if (!ids.length || key === contextKey) return;
+  contextKey = key;
+  try {
+    const text = await prepared({ action: "context", emailIds: ids.slice(0, 50) });
+    await request("ui/update-model-context", { content: [{ type: "text", text }] });
+  } catch { /* a host without model context still works */ }
+}
+/** FNV-1a over UTF-8 bytes, as 8 hex digits: pmb_core::mail_view::excerpt_checksum. */
+function checksum(text) {
+  let hash = 0x811c9dc5;
+  for (const byte of new TextEncoder().encode(text)) hash = Math.imul(hash ^ byte, 0x01000193) >>> 0;
+  return hash.toString(16).padStart(8, "0");
+}
+/** The comment popover: the user's own instruction about `reference`, plus optional fixed quick prompts. */
+async function commentDialog(title, preview, base, quick) {
+  const input = /** @type {HTMLTextAreaElement} */ (h("textarea", { "aria-label": "Your instruction", placeholder: "Tell Claude what to do with it…", rows: "3", maxlength: "2000" }));
+  input.style.width = "100%";
+  const body = [
+    preview ? h("blockquote", { class: "quote", text: preview }) : null,
+    input,
+  ].filter(Boolean);
+  const buttons = [{ label: "Cancel", value: undefined }, ...(quick || []).map(([action, label]) => ({ label, value: { action } })), { label: "Send to Claude", value: { action: "comment" }, kind: "primary" }];
+  const choice = await openDialog(title, /** @type {Node[]} */ (body), buttons);
+  if (!choice) return;
+  if (choice.action === "comment") {
+    if (!input.value.trim()) { say("Write an instruction first.", true); return; }
+    await postToChat({ ...base, action: "comment", instruction: input.value.trim() });
+  } else await postToChat({ ...base, action: choice.action });
+}
+
+// ---- Viewer ----
+async function openEmail(id, loadRemoteImages) {
+  if (!loadRemoteImages) render(h("div", { class: "loading", role: "status", text: "Opening…" }));
+  try {
+    const { data } = await callTool("get_email_view", { emailId: id, loadRemoteImages: Boolean(loadRemoteImages) });
+    showEmail(data);
+    if (data.email && data.email.id) updateContext([data.email.id]);
+  } catch (error) {
+    render(h("div", { class: "empty" }, [h("p", { text: error.message }), state.mailbox ? button("Back to the list", "back", () => showMailbox(state.mailbox)) : null]));
+  }
+}
+function linkHost(url) {
+  try { const parsed = new URL(url); return parsed.protocol === "mailto:" ? parsed.pathname : parsed.host; } catch { return url; }
+}
+async function openLink(url) {
+  const go = await openDialog("Open link?", [
+    h("p", { text: "This link from the message leads to:" }),
+    h("p", { class: "url", text: url }),
+    h("p", { text: `Host: ${linkHost(url)}. Open it only if you expected this address.` }),
+  ], [{ label: "Cancel", value: false }, { label: "Open link", value: true, kind: "primary" }]);
+  if (!go) return;
+  try { await request("ui/open-link", { url }); } catch (error) { say(error.message, true); }
+}
+function showEmail(view) {
+  state.email = view;
+  state.policy = view.policy || state.policy;
+  state.view = "email";
+  const email = view.email || {};
+  const body = view.body || {};
+  const from = (email.from || [])[0];
+  const others = (list) => (list || []).map(fullAddress).filter(Boolean).join(", ");
+  const recipients = [["From", others(email.from)], ["To", others(email.to)], ["Cc", others(email.cc)], ["Reply-To", others(email.replyTo)], ["Folder", plain(email.folder)]].filter(([, value]) => value);
+  const id = email.id;
+  const back = state.mailbox ? button("Back", "back", () => refreshMailbox(), { iconOnly: true }) : null;
+  const act = (key) => button(ACTIONS[key].label, ACTIONS[key].icon, async () => {
+    if (await applyAction(key, [id])) {
+      if (ACTIONS[key].removes && state.mailbox) refreshMailbox(); else openEmail(id, false);
+    }
+  }, { iconOnly: true, disabled: blocked(ACTIONS[key].policy) });
+  const sendBlocked = state.policy.canSend === false ? (state.policy.reason || "Sending is disabled in this session.") : false;
+  const composeSlot = h("div");
+  // The comment view: the message's text in the app's own DOM (as text only), where a selection can be measured.
+  const textView = h("div", { class: "textview", tabindex: "0", "aria-label": "Message text: select a passage to comment on it" });
+  textView.textContent = body.text || "";
+  const commentFloat = h("button", { type: "button", class: "btn primary float", hidden: true, text: "Comment" });
+  const selectionRange = () => {
+    const selection = window.getSelection();
+    if (!selection || selection.isCollapsed || selection.rangeCount === 0) return null;
+    const range = selection.getRangeAt(0);
+    const node = textView.firstChild;
+    if (!node || range.startContainer !== node || range.endContainer !== node) return null;
+    const full = node.textContent || "";
+    const chars = (utf16) => Array.from(full.slice(0, utf16)).length;
+    const picked = full.slice(range.startOffset, range.endOffset);
+    return { start: chars(range.startOffset), end: chars(range.endOffset), checksum: checksum(picked), picked, rect: range.getBoundingClientRect() };
+  };
+  const placeFloat = () => {
+    const found = selectionRange();
+    commentFloat.hidden = !found;
+    if (found) {
+      const box = textView.getBoundingClientRect();
+      commentFloat.style.top = `${found.rect.bottom - box.top + 6}px`;
+      commentFloat.style.left = `${Math.max(0, Math.min(found.rect.left - box.left, box.width - 110))}px`;
+    }
+  };
+  textView.addEventListener("mouseup", placeFloat);
+  textView.addEventListener("keyup", placeFloat);
+  commentFloat.addEventListener("click", () => {
+    const found = selectionRange();
+    if (!found) return;
+    const { picked, rect, ...selection } = found;
+    commentDialog("Comment on the selection", picked.length > 400 ? picked.slice(0, 400) + "…" : picked, { emailIds: [id], selection });
+  });
+  const textWrap = h("div", { class: "textwrap", hidden: true }, [textView, commentFloat]);
+  const ask = h("div", { class: "asks", role: "toolbar", "aria-label": "Ask Claude" }, [
+    h("span", { class: "asks-label", text: "Ask Claude" }),
+    ...PROMPT_BUTTONS.map(([action, label]) => button(label, null, () => postToChat({ action, emailIds: [id] }))),
+    button("Comment…", null, () => commentDialog("Ask Claude about this email", "", { emailIds: [id] })),
+  ]);
+  const frame = h("iframe", {
+    title: `Message body: ${plain(email.subject) || "(no subject)"}`,
+    sandbox: "", referrerpolicy: "no-referrer", loading: "eager",
+  });
+  /** @type {HTMLIFrameElement} */ (frame).srcdoc = body.document || "";
+  const remote = body.remoteImages || {};
+  const fullscreen = (state.host.availableDisplayModes || []).includes("fullscreen") && state.host.displayMode !== "fullscreen";
+  render(h("article", { class: "viewer", "aria-labelledby": "subject" }, [
+    h("div", { class: "bar" }, [back, h("span", { class: "spacer" }),
+      fullscreen ? button("Expand", "expand", async () => {
+        try { const result = await request("ui/request-display-mode", { mode: "fullscreen" }); applyContext({ displayMode: result && result.mode }); } catch (error) { say(error.message, true); }
+      }, { iconOnly: true }) : null]),
+    h("header", { class: "head" }, [
+      h("h2", { id: "subject", text: plain(email.subject) || "(no subject)" }),
+      (email.labels || []).length || email.isStarred ? h("div", { class: "chips" }, [
+        email.isStarred ? h("span", { class: "chip", text: "★ Starred" }) : null,
+        ...(email.labels || []).map((label) => h("span", { class: "chip", text: plain(label) })),
+      ]) : null,
+      h("div", { class: "sender" }, [
+        avatar(from, true),
+        h("div", { class: "names" }, [
+          h("div", { class: "name", text: who(from) }),
+          from && from.address && from.name ? h("div", { class: "addr", text: plain(from.address) }) : null,
+          h("details", { class: "recipients" }, [
+            h("summary", { text: email.to && email.to.length ? `to ${(email.to || []).map(who).join(", ")}` : "details" }),
+            h("dl", {}, recipients.flatMap(([term, value]) => [h("dt", { text: term }), h("dd", { text: value })])),
+          ]),
+        ]),
+        h("time", { datetime: email.date || "", text: when(email.date, true) }),
+      ]),
+    ]),
+    email.risk ? h("div", { class: "notice danger", role: "alert" }, [icon("shield"), `Caution (${plain(email.risk.level)}): ${(email.risk.reasons || []).map(plain).join(" ")}`]) : null,
+    state.policy.canModify === false ? h("div", { class: "notice warn", role: "note" }, [icon("shield"), state.policy.reason || "Read-only session."]) : null,
+    h("div", { class: "actions", role: "toolbar", "aria-label": "Message actions" }, [
+      button("Reply", "reply", () => compose(composeSlot, "reply"), { disabled: sendBlocked && blocked(null) }),
+      button("Reply all", "replyAll", () => compose(composeSlot, "replyAll"), { disabled: sendBlocked && blocked(null) }),
+      button("Forward", "forward", () => compose(composeSlot, "forward"), { disabled: sendBlocked && blocked(null) }),
+      h("span", { class: "spacer" }),
+      act("archive"),
+      button("Move", "move", async () => { if (await moveTo([id])) state.mailbox ? refreshMailbox() : openEmail(id, false); }, { iconOnly: true, disabled: blocked("move") }),
+      button("Label", "label", async () => { if (await addLabel([id])) openEmail(id, false); }, { iconOnly: true, disabled: blocked(null) }),
+      act(email.isRead === false ? "read" : "unread"),
+      act(email.isStarred ? "unstar" : "star"),
+      button("Trash", "trash", async () => { if (await applyAction("trash", [id])) state.mailbox ? refreshMailbox() : render(h("div", { class: "empty", text: "Moved to Trash." })); }, { iconOnly: true, kind: "danger", disabled: blocked("trash") }),
+    ]),
+    remote.blocked ? h("div", { class: "notice", role: "note" }, [icon("image"),
+      `${remote.blocked} remote image${remote.blocked > 1 ? "s were" : " was"} blocked to protect your privacy${(remote.hosts || []).length ? ` (from ${remote.hosts.slice(0, 3).join(", ")}${remote.hosts.length > 3 ? ` and ${remote.hosts.length - 3} more` : ""})` : ""}.`,
+      button(`Load images${(remote.hosts || []).length === 1 ? " from " + remote.hosts[0] : ""}`, null, () => { say("Loading images…"); openEmail(id, true); }),
+    ]) : null,
+    ask,
+    h("div", { class: "modes", role: "group", "aria-label": "Body view" }, [
+      h("button", { type: "button", class: "btn", "aria-pressed": "true", text: "Message", onclick: (/** @type {Event} */ event) => {
+        frame.parentElement && (frame.parentElement.hidden = false); textWrap.hidden = true;
+        /** @type {HTMLElement} */ (event.currentTarget).setAttribute("aria-pressed", "true");
+        /** @type {HTMLElement} */ ((/** @type {HTMLElement} */ (event.currentTarget)).nextElementSibling).setAttribute("aria-pressed", "false");
+      } }),
+      h("button", { type: "button", class: "btn", "aria-pressed": "false", text: "Comment on text", onclick: (/** @type {Event} */ event) => {
+        frame.parentElement && (frame.parentElement.hidden = true); textWrap.hidden = false; textView.focus();
+        /** @type {HTMLElement} */ (event.currentTarget).setAttribute("aria-pressed", "true");
+        /** @type {HTMLElement} */ ((/** @type {HTMLElement} */ (event.currentTarget)).previousElementSibling).setAttribute("aria-pressed", "false");
+      } }),
+    ]),
+    h("div", { class: "frame-wrap" }, [frame]),
+    textWrap,
+    composeSlot,
+    (email.attachments || []).length ? h("section", { class: "section", "aria-label": "Attachments" }, [
+      h("h3", { text: `${email.attachments.length} attachment${email.attachments.length > 1 ? "s" : ""}` }),
+      h("div", { class: "files" }, email.attachments.map((file) => h("div", { class: "file" }, [
+        icon("file"),
+        h("div", { class: "finfo" }, [h("div", { class: "fname", title: plain(file.filename), text: plain(file.filename) || "(unnamed)" }), h("div", { class: "fsize", text: [plain(file.contentType), size(file.size)].filter(Boolean).join(" · ") })]),
+        file.id ? button("Open", null, () => previewAttachment(id, file), { title: "Show its text" }) : null,
+        file.id ? button("Save", null, () => saveAttachment(id, file)) : null,
+        file.id ? button("Ask Claude", null, () => commentDialog(`Ask Claude about ${plain(file.filename) || "this attachment"}`, "", { emailIds: [id], attachmentId: file.id }, [["explain_attachment", "Explain it"]])) : null,
+      ]))),
+    ]) : null,
+    (body.images || []).filter((image) => image.id).length ? h("section", { class: "section", "aria-label": "Images in the message" }, [
+      h("h3", { text: "Images in the message" }),
+      h("div", { class: "group" }, body.images.filter((image) => image.id).map((image, index) =>
+        button(`Image ${index + 1}${image.size ? " · " + size(image.size) : ""}`, "image", () => commentDialog(`Ask Claude about image ${index + 1}`, "", { emailIds: [id], attachmentId: image.id }, [["explain_image", "Explain it"]])))),
+    ]) : null,
+    (body.links || []).length ? h("section", { class: "section", "aria-label": "Links" }, [
+      h("h3", { text: "Links in this message" }),
+      h("ol", { class: "links" }, body.links.map((url, index) => h("li", {}, [h("button", { type: "button", onclick: () => openLink(url), "aria-label": `Link ${index + 1}: ${url}` }, [
+        h("span", { class: "n", text: `[${index + 1}]` }), h("span", { class: "host", text: linkHost(url) }), h("span", { class: "url", text: url }),
+      ])]))),
+    ]) : null,
+  ]));
+}
+async function previewAttachment(emailId, file) {
+  try {
+    const { data, text } = await callTool("get_attachment_text", { emailId, attachmentId: file.id });
+    const content = plain((data && (data.text || data.content)) || text);
+    openDialog(plain(file.filename) || "Attachment", [h("pre", { text: content.slice(0, 200000) || "(no text)" })], [{ label: "Close", value: true }]);
+  } catch (error) { say(error.message, true); }
+}
+async function saveAttachment(emailId, file) {
+  try {
+    const { data, text } = await run("save_attachment", { emailId, attachmentId: file.id }, "Save");
+    const where = data && (data.savedTo || data.path || data.outputPath);
+    say(where ? `Saved to ${plain(where)}` : plain(text).slice(0, 200));
+  } catch (error) { say(error.message, true); }
+}
+
+// ---- Compose (reply / reply all / forward) ----
+function compose(slot, mode) {
+  const email = (state.email && state.email.email) || {};
+  const id = email.id;
+  const forward = mode === "forward";
+  const replyTo = (email.replyTo && email.replyTo.length ? email.replyTo : email.from) || [];
+  const to = forward ? "" : [...replyTo, ...(mode === "replyAll" ? [...(email.to || []), ...(email.cc || [])] : [])].map((p) => plain(p.address)).filter(Boolean).join(", ");
+  const toInput = /** @type {HTMLInputElement} */ (h("input", { id: "c-to", type: "text", value: to, readonly: forward ? undefined : true, autocomplete: "off", "aria-describedby": forward ? undefined : "c-hint" }));
+  const ccInput = /** @type {HTMLInputElement} */ (h("input", { id: "c-cc", type: "text", autocomplete: "off" }));
+  const bodyInput = /** @type {HTMLTextAreaElement} */ (h("textarea", { id: "c-body", "aria-label": "Message" }));
+  const title = { reply: "Reply", replyAll: "Reply all", forward: "Forward" }[mode];
+  const args = () => {
+    const base = { emailId: id, body: bodyInput.value };
+    if (ccInput.value.trim()) base.cc = ccInput.value.trim();
+    if (forward) base.to = toInput.value.trim();
+    else if (mode === "replyAll") base.replyAll = true;
+    return base;
+  };
+  const valid = () => {
+    if (forward && !toInput.value.trim()) { say("Add a recipient.", true); toInput.focus(); return false; }
+    if (!bodyInput.value.trim() && !forward) { say("Write a message first.", true); bodyInput.focus(); return false; }
+    return true;
+  };
+  const saveDraft = async () => {
+    if (!valid()) return;
+    try { await run(forward ? "create_forward_draft" : "create_reply_draft", args(), "Save draft"); say("Draft saved."); slot.replaceChildren(); } catch (error) { say(error.message, true); }
+  };
+  const sendNow = async () => {
+    if (!valid()) return;
+    const recipients = forward ? toInput.value.trim() : to;
+    if (!(await confirmAction(`Send ${title.toLowerCase()}?`, `To: ${recipients}${ccInput.value.trim() ? `\nCc: ${ccInput.value.trim()}` : ""}`, "Send", false))) return;
+    try { await run(forward ? "forward_email" : mode === "replyAll" ? "reply_all_email" : "reply_to_email", args(), "Send"); say("Sent."); slot.replaceChildren(); } catch (error) { say(error.message, true); }
+  };
+  const sendBlocked = state.policy.canSend === false ? (state.policy.reason || "Sending is disabled in this session.") : false;
+  slot.replaceChildren(h("form", { class: "compose", "aria-label": title, onsubmit: (/** @type {Event} */ e) => e.preventDefault() }, [
+    h("h3", { text: `${title}: ${plain(email.subject) || "(no subject)"}` }),
+    h("div", { class: "field" }, [h("label", { for: "c-to", text: "To" }), toInput]),
+    h("div", { class: "field" }, [h("label", { for: "c-cc", text: "Cc" }), ccInput]),
+    bodyInput,
+    h("div", { class: "row-end" }, [
+      h("span", { class: "hint", id: "c-hint", text: forward ? "The original message and its attachments are included." : "The original message is quoted below your text." }),
+      button("Discard", null, () => slot.replaceChildren()),
+      button("Save draft", null, saveDraft, { disabled: blocked(null) }),
+      button("Send", null, sendNow, { kind: "primary", disabled: sendBlocked }),
+    ]),
+  ]));
+  (forward ? toInput : bodyInput).focus();
+}
+
+// ---- Start ----
+function onToolResult(result) {
+  const data = result.structuredContent || (() => { try { return JSON.parse(((result.content || [])[0] || {}).text); } catch { return null; } })();
+  if (result.isError || !data) {
+    const text = ((result.content || []).find((part) => part.type === "text") || {}).text;
+    render(h("div", { class: "empty", text: plain(text) || "Nothing to show." }));
+    return;
+  }
+  if (Array.isArray(data.emails)) showMailbox(data);
+  else if (data.id || state.input.emailId) openEmail(data.id || state.input.emailId);
+}
+new ResizeObserver(() => {
+  const root = document.documentElement;
+  notify("ui/notifications/size-changed", { width: root.scrollWidth, height: root.scrollHeight });
+}).observe(document.documentElement);
+request("ui/initialize", {
+  appInfo: { name: "proton-mail-mcp-mail", version: "1" },
+  appCapabilities: { availableDisplayModes: ["inline", "fullscreen"] },
+  protocolVersion: "2026-01-26",
+}).then((result) => {
+  applyContext((result && result.hostContext) || {});
+  notify("ui/notifications/initialized", {});
+}, (error) => render(h("div", { class: "empty", text: `The host did not start the app: ${error.message}` })));
+</script>
+</body>
+</html>

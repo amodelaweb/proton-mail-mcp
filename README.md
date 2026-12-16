@@ -90,8 +90,9 @@ Setup also starts indexing your mail in the background. You can close it any tim
 
 ## What Claude can do
 
-141 tools. The main ones:
+146 tools. The main ones:
 
+- **See your mail in Claude:** `show_mailbox`, `show_email` open an inbox and emails you can act on or hand to Claude ([MCP Apps](docs/mcp-apps.md))
 - **Read and search:** `search_mail`, `get_email_content` (clean text, with button links)
 - **Threads:** `get_threads`, `get_thread_graph`, `get_related_emails`
 - **Triage:** `get_inbox_digest`, `get_actionable_threads`, `get_follow_up_candidates`

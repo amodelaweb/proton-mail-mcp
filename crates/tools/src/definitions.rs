@@ -9,7 +9,7 @@ use rmcp::model::Tool;
 const TOOLS_JSON: &str = include_str!("tools.json");
 
 /// Tools added after parity (ADR-009 to ADR-014), one file per feature, listed after the reference's tools.
-const EXTENSION_JSON: [(&str, &str); 4] = [
+const EXTENSION_JSON: [(&str, &str); 5] = [
     ("search", include_str!("tools_ext/search.json")),
     (
         "contact_lists",
@@ -17,6 +17,7 @@ const EXTENSION_JSON: [(&str, &str); 4] = [
     ),
     ("filing", include_str!("tools_ext/filing.json")),
     ("graph", include_str!("tools_ext/graph.json")),
+    ("apps", include_str!("tools_ext/apps.json")),
 ];
 
 /// Every tool: the reference's, in its order and with its hand-written input schemas, then the extensions.
@@ -153,6 +154,11 @@ pub const READER_TOOL_NAMES: &[&str] = &[
     "get_logs",
     "get_audit_logs",
     "verify_audit_log",
+    "show_email",
+    "show_mailbox",
+    "get_email_view",
+    "get_email_excerpt",
+    "prepare_chat_message",
 ];
 
 // Core is drafts-first, matching the default "drafts" mode: it lists the tools that mode can run and none it would
@@ -180,6 +186,11 @@ pub const CORE_TOOL_NAMES: &[&str] = &[
     "sync_emails",
     "get_connection_status",
     "list_accounts",
+    "show_email",
+    "show_mailbox",
+    "get_email_view",
+    "get_email_excerpt",
+    "prepare_chat_message",
 ];
 
 /// Whether the profile lists (and so allows calling) this tool.
