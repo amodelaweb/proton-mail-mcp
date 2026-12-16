@@ -998,6 +998,15 @@ impl SimpleImapService {
         Ok(self.get_parsed_mail_detail(email_id).await?.0)
     }
 
+    /// The message read to plan a change from its labels (which to add, which a later undo may take off): waits for
+    /// label folders up to the reference's `LABEL_RESOLVE_BUDGET_MS`, not a read's short budget.
+    pub async fn get_email_for_change(&self, email_id: &str) -> Result<EmailDetail> {
+        Ok(self
+            .get_mail_detail_within(email_id, LABEL_RESOLVE_BUDGET_MS)
+            .await?
+            .0)
+    }
+
     pub async fn search_emails(&self, input: &SearchEmailsInput) -> Result<SearchResult> {
         let limit = clamp(input.limit.map(i64::from), 50, 1, 250) as usize;
         let label_folders = self.resolve_label_folders(input).await?;
@@ -1301,6 +1310,16 @@ impl SimpleImapService {
         &self,
         email_id: &str,
     ) -> Result<(EmailDetail, ParsedMail)> {
+        self.get_mail_detail_within(email_id, LABEL_READ_BUDGET_MS)
+            .await
+    }
+
+    /// A message read, waiting for label folders at most `label_budget_ms` from its start.
+    async fn get_mail_detail_within(
+        &self,
+        email_id: &str,
+        label_budget_ms: u64,
+    ) -> Result<(EmailDetail, ParsedMail)> {
         let id = parse_email_id(email_id)?;
         // Background work (label warm-up, enrichment) pauses while a read runs.
         let _reading = self.reading();
@@ -1333,13 +1352,24 @@ impl SimpleImapService {
             BULK_ITEM_TIMEOUT_MS,
             &timed_out,
         );
-        let (fetched, prechecked) = tokio::join!(fetch, self.precheck_label_folders(&id.folder));
+        let labels_deadline = started + Duration::from_millis(label_budget_ms);
+        let (fetched, prechecked) = tokio::join!(
+            fetch,
+            self.precheck_label_folders(&id.folder, labels_deadline)
+        );
         let (enriched, parsed) = fetched?;
 
         // Bridge reports no labels on messages (no X-GM-LABELS): they are found in the Labels/ folders, after the
-        // lock above is released.
+        // lock above is released. A slow fetch still leaves time to answer from the folders already checked.
+        let labels_deadline =
+            labels_deadline.max(Instant::now() + Duration::from_millis(LABEL_ANSWER_MIN_MS));
         let labels = self
-            .resolve_message_labels(enriched.message_id.as_deref(), &id.folder, &prechecked)
+            .resolve_message_labels(
+                enriched.message_id.as_deref(),
+                &id.folder,
+                &prechecked,
+                labels_deadline,
+            )
             .await;
         let labels_done = started.elapsed();
         let text = body_text(&parsed)
@@ -1362,13 +1392,14 @@ impl SimpleImapService {
         }
         let detail = EmailDetail {
             summary: EmailSummary {
-                labels: if labels.is_empty() {
+                labels: if labels.labels.is_empty() {
                     enriched.labels.clone()
                 } else {
-                    labels
+                    labels.labels
                 },
                 ..enriched
             },
+            labels_complete: (!labels.complete).then_some(false),
             text: self.maybe_shorten_links(text),
             html: Some(match &parsed.html {
                 Some(html) => HtmlBody::Html(html.clone()),

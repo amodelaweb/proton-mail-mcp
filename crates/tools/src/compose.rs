@@ -592,6 +592,7 @@ mod tests {
             text: None,
             html: None,
             headers: serde_json::Map::new(),
+            labels_complete: None,
         }
     }
 

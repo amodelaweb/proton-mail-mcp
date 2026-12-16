@@ -36,6 +36,7 @@ fn detail(text: &str, html: Option<&str>) -> EmailDetail {
         text: Some(text.into()),
         html: html.map(|h| HtmlBody::Html(h.into())),
         headers: serde_json::Map::new(),
+        labels_complete: None,
     }
 }
 

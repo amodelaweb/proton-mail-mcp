@@ -44,9 +44,16 @@ pub const MAX_MESSAGE_CACHE_SIZE: usize = 5000;
 pub const FOLDER_CACHE_TTL_MS: i64 = 5 * 60_000;
 /// Bound of one command over a whole bulk set.
 pub const BULK_BATCH_TIMEOUT_MS: u64 = 60_000;
-/// Label lookups of a single-message read: per folder, and in all.
+/// Label lookups: the most one label folder may take.
 pub const LABEL_RESOLVE_PER_FOLDER_TIMEOUT_MS: u64 = 5_000;
+/// What a read waits for label folders in all, from its start; folders not checked by then leave the labels marked
+/// incomplete and are caught up in the background (ADR-015).
+pub const LABEL_READ_BUDGET_MS: u64 = 1_000;
+/// What a read made to plan a change from the message's labels waits for label folders in all (the reference's limit):
+/// a plan must not take a label it had no time to check for absent.
 pub const LABEL_RESOLVE_BUDGET_MS: u64 = 15_000;
+/// The least a read's label answer gets after a fetch that used up the budget: enough for folders already checked.
+pub const LABEL_ANSWER_MIN_MS: u64 = 300;
 /// Folders per connection before a cold folder list spreads its STATUS over more connections.
 pub const STATUS_PER_EXTRA_CONNECTION: usize = 16;
 /// A connection idle this long is sent a NOOP (well inside the 30-minute minimum of RFC 3501 5.4).

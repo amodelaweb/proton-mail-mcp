@@ -30,6 +30,7 @@ fn detail(date: Option<&str>, text: Option<&str>) -> EmailDetail {
         text: text.map(str::to_owned),
         html: None,
         headers: serde_json::Map::new(),
+        labels_complete: None,
     }
 }
 

@@ -407,7 +407,7 @@ async fn categorize_inbox(ctx: &ToolContext, args: &Args) -> ToolResult {
             }
             continue;
         };
-        let Ok(detail) = bundle.imap.get_email_by_id(&email.id).await else {
+        let Ok(detail) = bundle.imap.get_email_for_change(&email.id).await else {
             unavailable += 1;
             continue;
         };

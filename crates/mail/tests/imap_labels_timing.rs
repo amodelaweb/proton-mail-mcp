@@ -71,7 +71,7 @@ async fn a_cold_list_of_many_folders_spreads_its_status_over_the_connections() {
     assert!(took < Duration::from_millis(8000), "{took:?}");
 }
 
-async fn cold_label_folders_are_read_concurrently() {
+async fn a_cold_read_answers_within_its_budget_and_says_its_labels_are_incomplete() {
     let mut folders = vec![("INBOX".to_string(), FakeFolder::new(7, vec![message(1)]))];
     folders.extend((0..12).map(|i| {
         (
@@ -82,14 +82,31 @@ async fn cold_label_folders_are_read_concurrently() {
     let bridge = bridge_with(folders).await;
     let service = ready(&bridge).await;
     slow(&bridge, "EXAMINE \"LABELS/", 12, 800);
+    // A read waits for label folders only within its budget, and says when it had no time for some.
     let started = Instant::now();
+    let cold = service.get_email_by_id("INBOX::1").await.unwrap();
+    let cold_took = started.elapsed();
+    assert!(cold.summary.labels.len() < 12, "{:?}", cold.summary.labels);
+    assert_eq!(cold.labels_complete, Some(false));
+    assert!(cold_took < Duration::from_millis(2000), "{cold_took:?}");
+    // The folders cut off finish on their connections; later reads catch up, each as quick, and once every folder
+    // was checked the answer is whole and says nothing more.
+    let caught_up = Instant::now();
+    let warm = loop {
+        let started = Instant::now();
+        let detail = service.get_email_by_id("INBOX::1").await.unwrap();
+        let took = started.elapsed();
+        assert!(took < Duration::from_millis(2000), "{took:?}");
+        if detail.labels_complete.is_none() {
+            break took;
+        }
+        assert!(caught_up.elapsed() < Duration::from_secs(20));
+    };
     assert_eq!(labels(&service, "INBOX::1").await.len(), 12);
-    let cold = started.elapsed();
-    let started = Instant::now();
-    assert_eq!(labels(&service, "INBOX::1").await.len(), 12);
-    let warm = started.elapsed();
-    eprintln!("12 label folders, EXAMINE at 800 ms: cold {cold:?} (serial: 9.6 s), warm {warm:?}");
-    assert!(cold < Duration::from_millis(6400), "{cold:?}");
+    eprintln!(
+        "12 label folders, EXAMINE at 800 ms: cold {cold_took:?} (serial: 9.6 s), complete after {:?}, warm {warm:?}",
+        caught_up.elapsed()
+    );
 }
 
 async fn a_read_during_an_unfinished_fill_is_answered_by_search_without_waiting_for_it() {
@@ -173,7 +190,7 @@ async fn enrichment_fetches_never_delay_a_read() {
 #[tokio::test(flavor = "multi_thread")]
 async fn label_lookups_stay_fast_on_a_slow_bridge() {
     a_cold_list_of_many_folders_spreads_its_status_over_the_connections().await;
-    cold_label_folders_are_read_concurrently().await;
+    a_cold_read_answers_within_its_budget_and_says_its_labels_are_incomplete().await;
     a_read_during_an_unfinished_fill_is_answered_by_search_without_waiting_for_it().await;
     the_warm_up_never_delays_a_concurrent_read().await;
     enrichment_fetches_never_delay_a_read().await;

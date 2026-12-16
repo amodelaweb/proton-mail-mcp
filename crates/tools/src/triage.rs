@@ -232,7 +232,7 @@ async fn plan_inbox(ctx: &ToolContext, call: &Call) -> ToolResult {
         if !used.insert(rest.clone()) {
             continue;
         }
-        let detail = bundle.imap.get_email_by_id(&rest).await?;
+        let detail = bundle.imap.get_email_for_change(&rest).await?;
         let reason = entry
             .get("reason")
             .and_then(Value::as_str)

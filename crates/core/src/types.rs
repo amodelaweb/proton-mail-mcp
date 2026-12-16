@@ -321,6 +321,9 @@ pub struct EmailDetail {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub html: Option<HtmlBody>,
     pub headers: serde_json::Map<String, Value>,
+    /// `Some(false)`: some label folders were not checked in time, so `labels` may miss some. Absent: complete.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub labels_complete: Option<bool>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

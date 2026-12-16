@@ -334,6 +334,81 @@ async fn search_emails_merges_accounts_and_reports_the_one_that_failed() {
     assert!(bad_date.text.contains("Invalid date"), "{}", bad_date.text);
 }
 
+/// While the background sync keeps the index current, a search is served from the index at once and the freshness
+/// refresh runs behind it, one at a time; what it finds shows up in a later search.
+#[tokio::test(flavor = "multi_thread")]
+async fn search_indexed_emails_does_not_wait_for_the_refresh_while_auto_sync_keeps_the_index_current()
+ {
+    let bridge = common::bridge(
+        "owner@example.com",
+        inbox(vec![message(1, "Quarterly report", "a@x.com")]),
+    )
+    .await;
+    let dir = tempfile::tempdir().unwrap();
+    let mut config = common::config(
+        vec![common::account(
+            "owner@example.com",
+            bridge.port,
+            &dir.path().display().to_string(),
+        )],
+        common::runtime(),
+    );
+    config.auto_sync = true;
+    config.runtime.startup_sync = false;
+    config.runtime.idle_watch_enabled = false;
+    let dispatcher = pmb_tools::Dispatcher::new(config).unwrap();
+    let search = || {
+        common::call(
+            &dispatcher,
+            "search_indexed_emails",
+            json!({ "query": "quarterly" }),
+        )
+    };
+    // An empty index: the search waits for its first fill.
+    assert_eq!(search().await.json.unwrap()["total"], 1);
+    dispatcher.start_background_work();
+
+    bridge.add_message("INBOX", message(2, "Quarterly budget", "b@x.com"));
+    // The refresh's probe of the indexed folder.
+    let probes = || {
+        bridge
+            .commands()
+            .iter()
+            .filter(|c| c.as_str() == "STATUS \"INBOX\" (MESSAGES UNSEEN UIDNEXT UIDVALIDITY)")
+            .count()
+    };
+    let before = probes();
+    bridge.delay_next("STATUS", 2500);
+    let started = std::time::Instant::now();
+    let first = search().await.json.unwrap();
+    let second = search().await.json.unwrap();
+    let took = started.elapsed();
+    assert!(took < std::time::Duration::from_millis(1500), "{took:?}");
+    assert_eq!(
+        (first["total"].clone(), second["total"].clone()),
+        (json!(1), json!(1))
+    );
+    // The delayed probe is logged once answered.
+    tokio::time::sleep(std::time::Duration::from_millis(3000)).await;
+    assert_eq!(
+        probes() - before,
+        1,
+        "one refresh in flight for both searches"
+    );
+
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+    loop {
+        if search().await.json.unwrap()["total"] == 2 {
+            break;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the background refresh never landed"
+        );
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    }
+}
+
 #[tokio::test]
 async fn search_indexed_emails_refreshes_then_answers_from_the_index_for_every_account() {
     let rig = Rig::start(vec![

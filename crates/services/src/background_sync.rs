@@ -257,6 +257,12 @@ impl<M: SyncMailbox, X: SyncIndex> BackgroundSyncService<M, X> {
         lock(&self.inner.status).clone()
     }
 
+    /// Whether this service is keeping the index current on its own (started, auto-sync on). Another instance holding
+    /// the sync lease keeps the same index current.
+    pub fn keeps_index_fresh(&self) -> bool {
+        self.inner.started.load(Ordering::SeqCst) && lock(&self.inner.status).enabled
+    }
+
     /// Runs a sync now, or waits for the one in progress. `reason` "manual" (the tool, the CLI) always runs; any
     /// other reason runs only on the instance holding the sync lease.
     pub async fn run_now(&self, reason: &str) -> BackgroundSyncStatus {

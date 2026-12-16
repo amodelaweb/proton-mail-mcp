@@ -5,8 +5,11 @@
 //! - each label folder's Message-IDs are kept with the folder state they were read under (UIDVALIDITY, UIDNEXT,
 //!   MESSAGES). A read re-opens the folder (EXAMINE, cheap on the warm session that opened it before) and reads it
 //!   again only when that state changed: never staler than what Bridge reports;
-//! - the folders are checked concurrently on a few long-lived connections of their own, within the reference's
-//!   limits (5 s per folder, 15 s in all);
+//! - the folders are checked concurrently on a few long-lived connections of their own, within a read's budget
+//!   (`LABEL_READ_BUDGET_MS`, 5 s at most per folder; `LABEL_RESOLVE_BUDGET_MS` for a read that plans a change from
+//!   the labels). A folder not checked in time leaves the answer marked
+//!   incomplete (`MessageLabels::complete`), never shown as complete; its command finishes on its connection and the
+//!   background warm-up catches the folder up for the next read;
 //! - a read never waits for a folder to be read whole: a folder not complete yet is asked the reference's way
 //!   (`UID SEARCH HEADER MESSAGE-ID`), and the whole-folder read runs in the background (`start_label_warmup`) on a
 //!   connection of its own, one batch at a time, pausing while any read is looking up labels.
@@ -22,7 +25,7 @@ use serde::{Deserialize, Serialize};
 
 use super::SimpleImapService;
 use super::conn::MailboxStatus;
-use super::pure::{LABEL_RESOLVE_BUDGET_MS, LABEL_RESOLVE_PER_FOLDER_TIMEOUT_MS};
+use super::pure::{LABEL_READ_BUDGET_MS, LABEL_RESOLVE_PER_FOLDER_TIMEOUT_MS};
 use crate::error::Result;
 
 /// Connections kept for label lookups, beside the main one.
@@ -35,6 +38,14 @@ const MAX_LABEL_FOLDERS: usize = 20;
 pub trait LabelSource: Send + Sync {
     /// The `Labels/...` paths holding the message `message_id` read from `folder`.
     fn labels_for(&self, folder: &str, message_id: &str) -> Option<Vec<String>>;
+}
+
+/// A message's labels. `complete` is false when a label folder that may hold it was not checked within the read's
+/// budget (or past the first 20 label folders): `labels` may then miss some.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MessageLabels {
+    pub labels: Vec<String>,
+    pub complete: bool,
 }
 
 /// A label folder's Message-IDs by UID (lower-cased, as SEARCH HEADER matches) and the state they were read under.
@@ -102,25 +113,36 @@ impl SimpleImapService {
             .unwrap_or_else(std::sync::PoisonError::into_inner) = source;
     }
 
-    /// One message's labels; `prechecked` are folders `precheck_label_folders` already brought up to date.
+    /// One message's labels by `deadline`; `prechecked` are folders `precheck_label_folders` already brought up to
+    /// date.
     pub(crate) async fn resolve_message_labels(
         &self,
         message_id: Option<&str>,
         own_folder: &str,
         prechecked: &HashSet<String>,
-    ) -> Vec<String> {
+        deadline: Instant,
+    ) -> MessageLabels {
         self.resolve_labels(
             &[(message_id.map(str::to_owned), own_folder.to_owned())],
             prechecked,
+            deadline,
         )
         .await
         .pop()
-        .unwrap_or_default()
+        .unwrap_or(MessageLabels {
+            labels: Vec::new(),
+            complete: false,
+        })
     }
 
     /// The part of a label lookup that needs no Message-ID (each label folder's STATUS, and its live UID list when
-    /// it changed), so a read runs it while the message itself is fetched. Returns the folders brought up to date.
-    pub(crate) async fn precheck_label_folders(&self, own_folder: &str) -> HashSet<String> {
+    /// it changed), so a read runs it while the message itself is fetched, until `deadline`. Returns the folders
+    /// brought up to date.
+    pub(crate) async fn precheck_label_folders(
+        &self,
+        own_folder: &str,
+        deadline: Instant,
+    ) -> HashSet<String> {
         // A label source is expected to answer without Bridge.
         if self
             .label_source
@@ -147,6 +169,10 @@ impl SimpleImapService {
             let checked = &checked;
             async move {
                 for folder in folders {
+                    let remaining = deadline.saturating_duration_since(Instant::now());
+                    if remaining.is_zero() {
+                        break;
+                    }
                     let check = async {
                         let slot = &self.label_pool[lane];
                         let mut guard = slot.lock().await;
@@ -169,7 +195,8 @@ impl SimpleImapService {
                         }
                         Ok::<_, crate::error::MailError>(state)
                     };
-                    let limit = Duration::from_millis(LABEL_RESOLVE_PER_FOLDER_TIMEOUT_MS);
+                    let limit =
+                        remaining.min(Duration::from_millis(LABEL_RESOLVE_PER_FOLDER_TIMEOUT_MS));
                     if let Ok(Ok(_)) = tokio::time::timeout(limit, check).await {
                         checked
                             .lock()
@@ -187,20 +214,30 @@ impl SimpleImapService {
 
     /// The labels of many messages (`(Message-ID, folder it was read from)`, answers in the same order). Each label
     /// folder is checked once for the whole call (one STATUS), then every message is answered from what is known,
-    /// filling what is missing within the reference's limits (5 s per folder, 15 s in all).
+    /// filling what is missing within a read's budget (`LABEL_READ_BUDGET_MS`).
     pub async fn resolve_labels_for(
         &self,
         messages: &[(Option<String>, String)],
-    ) -> Vec<Vec<String>> {
-        self.resolve_labels(messages, &HashSet::new()).await
+    ) -> Vec<MessageLabels> {
+        let deadline = Instant::now() + Duration::from_millis(LABEL_READ_BUDGET_MS);
+        self.resolve_labels(messages, &HashSet::new(), deadline)
+            .await
     }
 
     async fn resolve_labels(
         &self,
         messages: &[(Option<String>, String)],
         prechecked: &HashSet<String>,
-    ) -> Vec<Vec<String>> {
-        let mut answers = vec![Vec::new(); messages.len()];
+        deadline: Instant,
+    ) -> Vec<MessageLabels> {
+        // A message without a Message-ID cannot be found in a label folder: none, and nothing left to check.
+        let mut answers = vec![
+            MessageLabels {
+                labels: Vec::new(),
+                complete: true,
+            };
+            messages.len()
+        ];
         self.load_label_cache();
         let source = self
             .label_source
@@ -217,7 +254,7 @@ impl SimpleImapService {
                 .as_ref()
                 .and_then(|s| s.labels_for(own_folder, message_id))
             {
-                Some(labels) => answers[index] = labels,
+                Some(labels) => answers[index].labels = labels,
                 None => asked.push((index, message_id.to_lowercase(), own_folder)),
             }
         }
@@ -226,6 +263,9 @@ impl SimpleImapService {
         }
         // Paths only: the counts a STATUS of every folder would add are not needed here.
         let Ok(folders) = self.get_folder_structure().await else {
+            for (index, _, _) in &asked {
+                answers[*index].complete = false;
+            }
             return answers;
         };
         let all_labels: Vec<String> = folders
@@ -250,8 +290,9 @@ impl SimpleImapService {
             .collect();
         let wanted: HashSet<String> = asked.iter().map(|(_, id, _)| id.clone()).collect();
         let validated = std::sync::Mutex::new(HashSet::new());
+        // Folders whose answer is in: brought up to date and asked about every wanted message.
+        let answered = std::sync::Mutex::new(HashSet::new());
         let _reading = self.reading();
-        let deadline = Instant::now() + Duration::from_millis(LABEL_RESOLVE_BUDGET_MS);
         // Folder i goes to connection i % LABEL_POOL_SIZE; each connection takes its folders in turn.
         let lanes = (0..LABEL_POOL_SIZE).map(|lane| {
             let folders: Vec<&String> = checked
@@ -260,7 +301,7 @@ impl SimpleImapService {
                 .step_by(LABEL_POOL_SIZE)
                 .copied()
                 .collect();
-            let (wanted, validated) = (&wanted, &validated);
+            let (wanted, validated, answered) = (&wanted, &validated, &answered);
             async move {
                 for folder in folders {
                     let remaining = deadline.saturating_duration_since(Instant::now());
@@ -269,9 +310,10 @@ impl SimpleImapService {
                     }
                     let limit =
                         remaining.min(Duration::from_millis(LABEL_RESOLVE_PER_FOLDER_TIMEOUT_MS));
-                    // Best effort: a folder that fails or runs out of time answers with what it knew once checked.
-                    // A command cut off here still finishes on its connection (`Conn::settle`).
-                    let _ = tokio::time::timeout(
+                    // Best effort: a folder that fails or runs out of time answers with what it knew once checked,
+                    // and leaves the answer incomplete. A command cut off here still finishes on its connection
+                    // (`Conn::settle`).
+                    let done = tokio::time::timeout(
                         limit,
                         self.label_members(
                             lane,
@@ -282,6 +324,12 @@ impl SimpleImapService {
                         ),
                     )
                     .await;
+                    if let Ok(Ok(())) = done {
+                        answered
+                            .lock()
+                            .unwrap_or_else(std::sync::PoisonError::into_inner)
+                            .insert(folder.as_str());
+                    }
                 }
             }
         });
@@ -298,12 +346,24 @@ impl SimpleImapService {
                 .filter_map(|f| Some((*f, cache.get(f.as_str())?.found(&wanted))))
                 .collect()
         };
-        for ((index, message_id, _), folders) in asked.iter().zip(per_message) {
-            answers[*index] = folders
-                .into_iter()
-                .filter(|f| found.get(f).is_some_and(|ids| ids.contains(message_id)))
-                .cloned()
-                .collect();
+        let answered = answered
+            .into_inner()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        for ((index, message_id, own), folders) in asked.iter().zip(per_message) {
+            let beyond_bound =
+                all_labels.iter().filter(|p| p.as_str() != *own).count() > folders.len();
+            answers[*index] = MessageLabels {
+                complete: !beyond_bound && folders.iter().all(|f| answered.contains(f.as_str())),
+                labels: folders
+                    .into_iter()
+                    .filter(|f| found.get(f).is_some_and(|ids| ids.contains(message_id)))
+                    .cloned()
+                    .collect(),
+            };
+        }
+        // What this read had no time for is caught up in the background, for the next one.
+        if answers.iter().any(|a| !a.complete) {
+            self.label_fill_wanted.notify_one();
         }
         answers
     }
