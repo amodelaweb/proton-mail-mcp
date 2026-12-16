@@ -36,6 +36,10 @@ const TRANSIENT_BACKOFF_MIN_MS: i64 = 15_000;
 const TRANSIENT_BACKOFF_MAX_MS: i64 = 2 * 60_000;
 // The least time a change-free IDLE iteration takes, so the loop can never busy-spin whatever the IMAP client does.
 const IDLE_ITERATION_FLOOR_MS: i64 = 1_000;
+// After a change, the IDLE watch keeps watching until a quiet window passes (bounded), so a burst (several new
+// messages, or one then Bridge's flag and label updates for it) is one sync, not one per change.
+const IDLE_SETTLE_QUIET_MS: i64 = 1_000;
+const IDLE_SETTLE_MAX_MS: i64 = 5_000;
 // How often an instance without the sync lease checks whether it can take over the IDLE watch.
 const IDLE_FOLLOWER_RECHECK_MS: i64 = 30_000;
 
@@ -542,6 +546,22 @@ impl<M: SyncMailbox, X: SyncIndex> Inner<M, X> {
         });
     }
 
+    /// Watches on until `folder` has been quiet for IDLE_SETTLE_QUIET_MS, or IDLE_SETTLE_MAX_MS passed. A failed
+    /// watch ends it: the sync runs anyway, and the loop's next IDLE reports the failure.
+    async fn settle_idle_changes(&self, folder: &str) {
+        let until = now_millis() + IDLE_SETTLE_MAX_MS;
+        while now_millis() < until {
+            match self
+                .mailbox
+                .wait_for_mailbox_changes(folder, IDLE_SETTLE_QUIET_MS)
+                .await
+            {
+                Ok(result) if result.changed => {}
+                _ => return,
+            }
+        }
+    }
+
     async fn idle_loop_body(self: &Arc<Self>) {
         let mut fail_count: u32 = 0;
         loop {
@@ -588,6 +608,7 @@ impl<M: SyncMailbox, X: SyncIndex> Inner<M, X> {
                         result.changed
                     };
                     if changed {
+                        self.settle_idle_changes(&folder).await;
                         Arc::clone(self).run_now("idle".into()).await;
                     } else {
                         // A change-free cycle should have blocked for about idleMaxSeconds; one that returned far

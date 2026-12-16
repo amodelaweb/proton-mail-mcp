@@ -174,6 +174,11 @@ impl DerefMut for Mailbox<'_> {
 }
 
 impl Mailbox<'_> {
+    /// Drops the connection (a hung command, or one lost under its caller): the next user opens a fresh one.
+    pub(crate) fn discard(mut self) {
+        *self.guard = None;
+    }
+
     pub(crate) fn uid_validity(&self) -> Option<String> {
         self.selected
             .as_ref()
@@ -469,8 +474,62 @@ impl SimpleImapService {
     /// The mailbox lock: the connection with `folder` open, read-only (EXAMINE) or not (SELECT).
     pub(crate) async fn with_mailbox(&self, folder: &str, read_only: bool) -> Result<Mailbox<'_>> {
         self.throttle().await;
-        let mut guard = self.acquire().await?;
-        // INFALLIBLE: acquire connected it.
+        let guard = self.acquire().await?;
+        self.open_in(guard, folder, read_only).await
+    }
+
+    /// The background connection with `folder` open read-only, for a sync's long fetches: a read on `conn` never
+    /// queues behind them (its own connection, as label warm-up and enrichment use).
+    pub(crate) async fn with_background_mailbox(&self, folder: &str) -> Result<Mailbox<'_>> {
+        self.throttle().await;
+        let guard = self.background_connection().await?;
+        self.open_in(guard, folder, true).await
+    }
+
+    /// A message read's connection, `folder` open read-only: the main one, or, when that is still taken after
+    /// READ_CONN_WAIT_MS, whichever of it and the label connections frees first. A command another caller gave up on
+    /// gets READ_SETTLE_MS to answer before its connection is replaced, so no read inherits a wedged command.
+    pub(crate) async fn with_read_mailbox(&self, folder: &str) -> Result<Mailbox<'_>> {
+        self.throttle().await;
+        self.pending_ops.fetch_add(1, Ordering::SeqCst);
+        let pending = PendingGuard(&self.pending_ops);
+        let main = self.conn.lock();
+        tokio::pin!(main);
+        let (mut guard, index) =
+            match tokio::time::timeout(Duration::from_millis(READ_CONN_WAIT_MS), &mut main).await {
+                Ok(guard) => (guard, 0),
+                Err(_) => {
+                    let lanes = self.label_pool.iter().map(|slot| Box::pin(slot.lock()));
+                    tokio::select! {
+                        guard = &mut main => (guard, 0),
+                        (guard, lane, _) = futures::future::select_all(lanes) => (guard, lane + 1),
+                    }
+                }
+            };
+        drop(pending);
+        if let Some(conn) = guard.as_mut().filter(|c| c.is_unsettled()) {
+            let settled =
+                tokio::time::timeout(Duration::from_millis(READ_SETTLE_MS), conn.settle()).await;
+            if !matches!(settled, Ok(Ok(()))) {
+                *guard = None;
+            }
+        }
+        self.ensure_connected(&mut guard).await?;
+        let slot = match index {
+            0 => &self.conn,
+            lane => &self.label_pool[lane - 1],
+        };
+        self.start_keepalive(index, slot);
+        self.open_in(guard, folder, true).await
+    }
+
+    async fn open_in<'a>(
+        &self,
+        mut guard: MutexGuard<'a, Option<Conn>>,
+        folder: &str,
+        read_only: bool,
+    ) -> Result<Mailbox<'a>> {
+        // INFALLIBLE: the caller connected it.
         let first = guard
             .as_mut()
             .expect("connected")

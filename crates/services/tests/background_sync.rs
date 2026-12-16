@@ -844,3 +844,72 @@ async fn new_mail_seen_by_the_idle_watch_is_synced_into_the_index() {
     );
     service.stop();
 }
+
+/// Counts the syncs the service starts on a real mailbox.
+struct CountingMailbox {
+    inner: SimpleImapService,
+    collects: AtomicUsize,
+}
+
+impl SyncMailbox for CountingMailbox {
+    async fn collect_emails_for_index(
+        &self,
+        input: SyncEmailsInput,
+    ) -> pmb_mail::Result<CollectResult> {
+        self.collects.fetch_add(1, Ordering::SeqCst);
+        self.inner.collect_emails_for_index(input).await
+    }
+
+    async fn wait_for_mailbox_changes(
+        &self,
+        folder: &str,
+        timeout_ms: i64,
+    ) -> pmb_mail::Result<IdleResult> {
+        self.inner
+            .wait_for_mailbox_changes(Some(folder), Some(timeout_ms))
+            .await
+    }
+}
+
+// New mail arrives in bursts (several messages, or a message then Bridge's flag and label updates for it): the IDLE
+// watch syncs once for the burst, not once per change.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_burst_of_changes_seen_by_the_idle_watch_is_synced_once() {
+    let bridge = bridge_with(vec![(
+        "INBOX".into(),
+        FakeFolder::new(7, vec![message(1, unread())]),
+    )])
+    .await;
+    let dir = tempfile::tempdir().unwrap();
+    let mut config = real_config(&bridge, dir.path());
+    config.runtime.startup_sync = true;
+    config.runtime.idle_watch_enabled = true;
+    config.runtime.idle_max_seconds = 5;
+    let index = Arc::new(LocalIndexService::new(config.clone()));
+    let mailbox = Arc::new(CountingMailbox {
+        inner: SimpleImapService::new(config.clone()),
+        collects: AtomicUsize::new(0),
+    });
+    let service = BackgroundSyncService::new(&config, mailbox.clone(), index.clone());
+    service.start();
+    wait_until(|| {
+        service.get_status().idle_watching && service.get_status().last_success_at.is_some()
+    })
+    .await;
+    let after_startup = mailbox.collects.load(Ordering::SeqCst);
+    tokio::time::sleep(Duration::from_millis(300)).await; // the IDLE session is open
+    for uid in 2..=4 {
+        bridge.add_message("INBOX", message(uid, MessageOptions::default()));
+        tokio::time::sleep(Duration::from_millis(150)).await;
+    }
+    wait_until(|| search(&index, in_folder("INBOX")).len() == 4).await;
+    // Long enough for a second sync to have started, were the burst split.
+    tokio::time::sleep(Duration::from_millis(2500)).await;
+    assert_eq!(search(&index, in_folder("INBOX")).len(), 4);
+    assert_eq!(
+        mailbox.collects.load(Ordering::SeqCst) - after_startup,
+        1,
+        "one sync for the burst"
+    );
+    service.stop();
+}

@@ -6,8 +6,8 @@ use std::time::{Duration, Instant};
 use futures::future::BoxFuture;
 use pmb_core::dates::{add_days, is_in_range, local_day, parse_date_range};
 use pmb_core::helpers::{
-    AttachmentClassInput, DEFAULT_INDEX_BODY_CHARS, classify_attachment, create_email_id,
-    dedupe_emails, extract_attachments, is_self_address, is_text_like_mime_type,
+    AttachmentClassInput, DEFAULT_INDEX_BODY_CHARS, ParsedEmailId, classify_attachment,
+    create_email_id, dedupe_emails, extract_attachments, is_self_address, is_text_like_mime_type,
     label_matches_folder, matches_local_search_filters, matches_non_ascii_criteria, parse_email_id,
     parse_message_ids, preview_text, redact_inline_data, sort_emails_by_newest,
     split_non_ascii_criteria, strip_html_to_text, summarize_calendar_text, trim_slashes,
@@ -1314,6 +1314,51 @@ impl SimpleImapService {
             .await
     }
 
+    /// The message's FETCH on a read connection, and the folder's UIDVALIDITY. A FETCH unanswered after READ_HANG_MS,
+    /// or a connection lost under it, costs that connection, and the read is tried once more on a fresh one (then
+    /// bounded by the caller's budget only).
+    async fn fetch_for_read(
+        &self,
+        id: &ParsedEmailId,
+    ) -> Result<(Option<FetchedMessage>, Option<String>)> {
+        let mut retried = false;
+        loop {
+            let mut mailbox = self.with_read_mailbox(&id.folder).await?;
+            // A stale id would silently read another message that now has this UID.
+            mailbox.assert_uid_validity(id.uid_validity.as_deref())?;
+            let fetched = if retried {
+                Ok(mailbox.fetch_one(id.uid, FETCH_DETAIL).await)
+            } else {
+                tokio::time::timeout(
+                    Duration::from_millis(READ_HANG_MS),
+                    mailbox.fetch_one(id.uid, FETCH_DETAIL),
+                )
+                .await
+            };
+            match fetched {
+                Ok(Ok(message)) => return Ok((message, mailbox.uid_validity())),
+                Ok(Err(error))
+                    if retried
+                        || !(error.is_no_connection() || is_likely_connection_error(&error)) =>
+                {
+                    return Err(error);
+                }
+                Ok(Err(error)) => logger().warn(
+                    "Connection lost under a message read; reading again on a fresh one",
+                    "IMAPService",
+                    Some(json!({ "folder": id.folder, "error": error.message })),
+                ),
+                Err(_) => logger().warn(
+                    "A message read's FETCH hung; reading again on a fresh connection",
+                    "IMAPService",
+                    Some(json!({ "folder": id.folder, "hangMs": READ_HANG_MS })),
+                ),
+            }
+            mailbox.discard();
+            retried = true;
+        }
+    }
+
     /// A message read, waiting for label folders at most `label_budget_ms` from its start.
     async fn get_mail_detail_within(
         &self,
@@ -1330,18 +1375,11 @@ impl SimpleImapService {
             format!("Timed out after {BULK_ITEM_TIMEOUT_MS}ms fetching email {email_id}");
         let fetch = self.with_timeout(
             async {
-                let mut mailbox = self.with_mailbox(&id.folder, true).await?;
-                // A stale id would silently read another message that now has this UID.
-                mailbox.assert_uid_validity(id.uid_validity.as_deref())?;
-                let message = mailbox
-                    .fetch_one(id.uid, FETCH_DETAIL)
-                    .await?
-                    .filter(|m| m.source.is_some())
-                    .ok_or_else(|| {
-                        MailError::failed(format!("Email not found for id {email_id}"))
-                    })?;
-                let summary = to_summary(&id.folder, &message, mailbox.uid_validity().as_deref());
-                drop(mailbox);
+                let (message, uid_validity) = self.fetch_for_read(&id).await?;
+                let message = message.filter(|m| m.source.is_some()).ok_or_else(|| {
+                    MailError::failed(format!("Email not found for id {email_id}"))
+                })?;
+                let summary = to_summary(&id.folder, &message, uid_validity.as_deref());
                 phases.0 = started.elapsed();
                 phases.2 = message.source.as_ref().map_or(0, Vec::len);
                 let parsed = parse_source(message.source.as_deref().unwrap_or_default());
@@ -2864,7 +2902,7 @@ impl SimpleImapService {
         checkpoint: Option<&MailboxSyncCheckpoint>,
         synced_at: &str,
     ) -> Result<(MailboxSyncCheckpoint, Vec<EmailSummary>)> {
-        let mut mailbox = self.with_mailbox(folder, true).await?;
+        let mut mailbox = self.with_background_mailbox(folder).await?;
         // Left open since an earlier call: new mail or expunges since then must reach the plan.
         if mailbox.selected.as_ref().is_some_and(|s| s.reused) {
             mailbox.refresh_selected().await?;
@@ -2929,9 +2967,18 @@ impl SimpleImapService {
         } else {
             FETCH_INDEX_DETAIL
         };
-        let messages = mailbox
-            .fetch(&format!("{start}:{end}"), query, true)
-            .await?;
+        // In chunks, pausing between them while a read runs: interactive calls go first on Bridge as well.
+        let mut messages = Vec::new();
+        let mut from = start;
+        loop {
+            let to = end.min(from.saturating_add(SYNC_FETCH_CHUNK - 1));
+            self.wait_for_reads().await;
+            messages.extend(mailbox.fetch(&format!("{from}:{to}"), query, true).await?);
+            if to == end {
+                break;
+            }
+            from = to + 1;
+        }
         drop(mailbox);
 
         let index_documents =
@@ -3012,6 +3059,7 @@ impl SimpleImapService {
         if now - last < FLAG_SWEEP_INTERVAL_MS {
             return None;
         }
+        self.wait_for_reads().await;
         let messages = match mailbox.fetch("1:*", "(UID FLAGS)", true).await {
             Ok(messages) => messages,
             Err(error) => {
