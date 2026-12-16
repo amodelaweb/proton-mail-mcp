@@ -842,6 +842,7 @@ pub fn build_config(env: &impl EnvSource) -> Result<ProtonMailConfig, ConfigErro
         ))),
         ocr_command: trimmed(env, "PROTONMAIL_OCR_COMMAND").filter(|v| !v.is_empty()),
         builtin_ocr: parse_boolean_env(env, "PROTONMAIL_OCR", true)?,
+        untrusted_marking: parse_boolean_env(env, "PROTONMAIL_UNTRUSTED_MARKING", true)?,
         pdf_browser,
         index_attachments: Some(parse_boolean_env(
             env,
@@ -1085,8 +1086,9 @@ pub fn restrict_runtime(runtime: &ProtonRuntimeConfig, mode: SafetyMode) -> Prot
 mod tests {
     use super::*;
 
-    const BOOLEANS: [&str; 18] = [
+    const BOOLEANS: [&str; 19] = [
         "PROTONMAIL_OCR",
+        "PROTONMAIL_UNTRUSTED_MARKING",
         "PROTONMAIL_SMTP_SECURE",
         "PROTONMAIL_IMAP_SECURE",
         "PROTONMAIL_READ_ONLY",
@@ -1139,6 +1141,21 @@ mod tests {
                 .builtin_ocr
         );
         assert!(err(&[("PROTONMAIL_OCR", "nope")]).starts_with("PROTONMAIL_OCR must be one of"));
+    }
+
+    #[test]
+    fn untrusted_marking_is_on_unless_turned_off() {
+        assert!(build(&[]).unwrap().runtime.untrusted_marking);
+        assert!(
+            !build(&[("PROTONMAIL_UNTRUSTED_MARKING", "false")])
+                .unwrap()
+                .runtime
+                .untrusted_marking
+        );
+        assert!(
+            err(&[("PROTONMAIL_UNTRUSTED_MARKING", "nope")])
+                .starts_with("PROTONMAIL_UNTRUSTED_MARKING must be one of")
+        );
     }
 
     #[test]

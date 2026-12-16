@@ -680,6 +680,10 @@ pub struct SessionLayer {
 }
 
 impl ToolDispatcher for SessionLayer {
+    fn untrusted_marking(&self) -> bool {
+        self.inner.untrusted_marking()
+    }
+
     async fn call(
         &self,
         name: &str,

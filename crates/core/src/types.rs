@@ -981,6 +981,10 @@ pub struct ProtonRuntimeConfig {
     /// Built-in OCR when no ocr_command is set (PROTONMAIL_OCR, default on; ADR-010).
     #[serde(default = "default_true")]
     pub builtin_ocr: bool,
+    /// Mail text in tool results between per-call boundaries, bodies datamarked, markers stripped from arguments
+    /// (PROTONMAIL_UNTRUSTED_MARKING, default on; ADR-020).
+    #[serde(default = "default_true")]
+    pub untrusted_marking: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pdf_browser: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
