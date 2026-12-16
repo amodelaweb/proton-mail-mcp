@@ -29,7 +29,11 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: EmbarkStudios/cargo-deny-action@v2
+      # A prebuilt binary: the Docker-based cargo-deny action fails whenever Docker Hub refuses the runner.
+      - uses: taiki-e/install-action@501bf3595e5fdb7b77ce4ef5d2296dfecfe6602c # v2.91.3
+        with:
+          tool: cargo-deny@0.22.3
+      - run: cargo deny --all-features check
 
   actions:
     # Workflow expressions have no compiler; actionlint type-checks them and shellchecks run blocks.

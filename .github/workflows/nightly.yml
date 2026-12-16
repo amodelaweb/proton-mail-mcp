@@ -37,10 +37,12 @@ jobs:
     steps:
       - name: 📂 Checkout code
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - name: 🛡️ Scan for known vulnerabilities
-        uses: EmbarkStudios/cargo-deny-action@v2
+      - name: 🧰 Install cargo-deny
+        uses: taiki-e/install-action@501bf3595e5fdb7b77ce4ef5d2296dfecfe6602c # v2.91.3
         with:
-          command: check advisories
+          tool: cargo-deny@0.22.3
+      - name: 🛡️ Scan for known vulnerabilities
+        run: cargo deny --all-features check advisories
 
   windows:
     name: 🪟 Windows build
