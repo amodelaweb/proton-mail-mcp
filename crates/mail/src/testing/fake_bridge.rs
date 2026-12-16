@@ -683,6 +683,75 @@ fn expunge(state: &mut BridgeState, name: &str, remove: impl Fn(&FakeMessage) ->
         .collect()
 }
 
+/// BODYSTRUCTURE as a server derives it from the message's own MIME tree.
+fn body_structure(source: &[u8]) -> String {
+    match mail_parser::MessageParser::new().parse(source) {
+        Some(message) => part_structure(&message.root_part()),
+        None => format!(
+            "(\"TEXT\" \"PLAIN\" NIL NIL NIL \"7BIT\" {} 0)",
+            source.len()
+        ),
+    }
+}
+
+fn param_list<'a>(pairs: impl Iterator<Item = (&'a str, &'a str)>) -> String {
+    let items: Vec<String> = pairs
+        .map(|(name, value)| format!("{} {}", quote(name), string(value)))
+        .collect();
+    if items.is_empty() {
+        "NIL".into()
+    } else {
+        format!("({})", items.join(" "))
+    }
+}
+
+fn part_structure(part: &mail_parser::MessagePart<'_>) -> String {
+    let content_type = part.content_type();
+    let params = content_type
+        .as_ref()
+        .map_or("NIL".into(), |ct| param_list(ct.attributes()));
+    let disposition = part.content_disposition().map_or("NIL".into(), |d| {
+        format!("({} {})", quote(d.ctype()), param_list(d.attributes()))
+    });
+    if part.is_multipart() {
+        let children: String = part
+            .children()
+            .map(|child| part_structure(&child))
+            .collect();
+        let subtype = content_type
+            .as_ref()
+            .and_then(|ct| ct.subtype())
+            .unwrap_or("mixed");
+        return format!(
+            "({children} {} {params} {disposition} NIL NIL)",
+            quote(subtype)
+        );
+    }
+    let (ty, subtype) = content_type.as_ref().map_or(("text", "plain"), |ct| {
+        (ct.ctype(), ct.subtype().unwrap_or("plain"))
+    });
+    let body = part.raw_body();
+    let lines = body.iter().filter(|&&b| b == b'\n').count();
+    let mut fields = format!(
+        "{} {} {params} {} NIL {} {}",
+        quote(ty),
+        quote(subtype),
+        part.content_id()
+            .map_or("NIL".into(), |id| quote(&format!("<{id}>"))),
+        quote(part.content_transfer_encoding().unwrap_or("7BIT")),
+        body.len()
+    );
+    if let Some(nested) = part.nested() {
+        fields.push_str(&format!(
+            " (NIL NIL NIL NIL NIL NIL NIL NIL NIL NIL) {} {lines}",
+            part_structure(&nested.root_part())
+        ));
+    } else if ty.eq_ignore_ascii_case("text") {
+        fields.push_str(&format!(" {lines}"));
+    }
+    format!("({fields} NIL {disposition} NIL NIL)")
+}
+
 fn fetch_response(message: &FakeMessage, seq: usize, items: &str) -> Vec<u8> {
     let items = items.to_uppercase();
     let mut parts = vec![format!("UID {}", message.uid)];
@@ -702,10 +771,7 @@ fn fetch_response(message: &FakeMessage, seq: usize, items: &str) -> Vec<u8> {
         parts.push(format!("ENVELOPE {}", envelope(message)));
     }
     if items.contains("BODYSTRUCTURE") {
-        parts.push(format!(
-            "BODYSTRUCTURE (\"TEXT\" \"PLAIN\" (\"CHARSET\" \"utf-8\") NIL NIL \"7BIT\" {} 3)",
-            message.source.len()
-        ));
+        parts.push(format!("BODYSTRUCTURE {}", body_structure(&message.source)));
     }
     let mut out = format!("* {seq} FETCH ({}", parts.join(" ")).into_bytes();
     let header_block = head(message);

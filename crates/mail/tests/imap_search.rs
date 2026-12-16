@@ -1,6 +1,6 @@
 //! Reference tests of searching and listing: simple-imap-sync.test.mjs (local-filter search), get-emails-desc-order,
 //! search-folder-scope, search-label-scope and dedupe-same-message-id (their SimpleIMAPService parts), against the
-//! fake Bridge. Attachments come from the rewriting front in `imap_rig` (the fake Bridge's BODYSTRUCTURE has none).
+//! fake Bridge. Attachments come from the rewriting front in `imap_rig` (the sources hold none).
 #![allow(clippy::unwrap_used)]
 
 mod imap_common;
