@@ -9,5 +9,8 @@ This software includes third-party material:
 - Ocrs models (https://github.com/robertknight/ocrs-models), trained on the HierText dataset by Google Research.
   Licensed under CC BY-SA 4.0 (https://creativecommons.org/licenses/by-sa/4.0/). Embedded unmodified in the
   binary for built-in OCR; see crates/extract/models/README.md.
+- LLMail-Inject (https://huggingface.co/datasets/microsoft/llmail-inject-challenge), Copyright (c) Microsoft
+  Corporation, MIT License. A sample of its labelled submissions and its benign test emails are vendored as test
+  data under crates/core/tests/fixtures/injection (see its README and LICENSE-llmail-inject); not in the binary.
 
 Rust crate dependencies are listed with their licenses in Cargo.lock / `cargo license`.

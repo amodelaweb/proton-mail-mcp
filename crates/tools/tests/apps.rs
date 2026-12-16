@@ -528,3 +528,56 @@ async fn show_mailbox_shows_what_a_mail_watch_caught() {
             .error
     );
 }
+
+#[tokio::test]
+async fn with_marking_on_the_model_gets_marked_text_and_the_app_the_raw_view() {
+    use pmb_core::untrusted::{BEGIN, DATAMARK};
+    let marking = ProtonRuntimeConfig {
+        untrusted_marking: true,
+        ..runtime()
+    };
+    let rig = Rig::start_with(
+        vec![("owner@example.com", inbox(vec![hostile_message()]))],
+        marking,
+    )
+    .await;
+
+    // The viewer's data: unmarked, so the reader sees the message as sent.
+    let view = rig
+        .call("get_email_view", json!({ "emailId": "INBOX::1" }))
+        .await;
+    let data = &view.raw["structuredContent"];
+    assert_eq!(data["view"], "mail-app");
+    let raw = data.to_string();
+    assert!(
+        !raw.contains("UNTRUSTED_EMAIL_DATA") && !raw.contains(DATAMARK),
+        "the view was marked"
+    );
+    let id = data["email"]["id"].as_str().unwrap().to_owned();
+    let text: String = data["body"]["text"].as_str().unwrap().to_owned();
+
+    // The list: its view model raw, its text part (what the model reads) marked.
+    let list = rig.call("show_mailbox", json!({})).await;
+    assert!(
+        !list.raw["structuredContent"]
+            .to_string()
+            .contains("UNTRUSTED_EMAIL_DATA")
+    );
+    assert!(list.text.contains(BEGIN), "{}", list.text);
+
+    // An excerpt the user commented on reaches the model marked as untrusted.
+    let start = text[..text.find("delete").unwrap()].chars().count();
+    let picked: String = text.chars().skip(start).take(20).collect();
+    let excerpt = rig
+        .call(
+            "get_email_excerpt",
+            json!({ "emailId": id, "start": start, "end": start + 20, "checksum": excerpt_checksum(&picked) }),
+        )
+        .await;
+    assert!(!excerpt.error, "{}", excerpt.text);
+    assert!(excerpt.text.contains(BEGIN), "{}", excerpt.text);
+    assert!(excerpt.text.contains(DATAMARK));
+    let (stripped, _) =
+        pmb_core::untrusted::strip(excerpt.raw["structuredContent"]["text"].as_str().unwrap());
+    assert_eq!(stripped, picked);
+}

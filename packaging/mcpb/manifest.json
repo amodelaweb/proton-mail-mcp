@@ -33,6 +33,7 @@
         "PROTONMAIL_APPROVAL": "${user_config.approval}",
         "PROTONMAIL_APPROVAL_TIMEOUT_SECONDS": "${user_config.approval_timeout_seconds}",
         "PROTONMAIL_DELEGATION": "${user_config.delegation}",
+        "PROTONMAIL_UNTRUSTED_MARKING": "${user_config.untrusted_marking}",
         "PROTONMAIL_OCR_COMMAND": "${user_config.ocr_command}",
         "PROTONMAIL_PDF_BROWSER": "${user_config.pdf_browser}",
         "PROTONMAIL_INDEX_ATTACHMENTS": "${user_config.index_attachments}",
@@ -105,6 +106,13 @@
       "type": "boolean",
       "title": "Allow sending",
       "description": "Let Claude send, reply and forward mail. Turn off to make sending impossible (drafts can still be created).",
+      "default": true,
+      "required": false
+    },
+    "untrusted_marking": {
+      "type": "boolean",
+      "title": "Mark mail text as untrusted",
+      "description": "Wrap the text of every email Claude reads in markers that say it was written by someone else, so instructions hidden in a message are not followed. Leave on.",
       "default": true,
       "required": false
     },

@@ -32,10 +32,9 @@ pub const UI_EXTENSION: &str = "io.modelcontextprotocol/ui";
 pub const APP_MIME_TYPE: &str = "text/html;profile=mcp-app";
 /// The one app: a mailbox list and a message viewer.
 pub const APP_URI: &str = "ui://proton-mail-mcp/mail.html";
-/// `structuredContent.view` of a result the app renders: spotlighting leaves such a view model unmarked, since it
-/// goes to the app and not to the model (which reads the marked text part).
-pub const VIEW_KEY: &str = "view";
-pub const VIEW_VALUE: &str = "mail-app";
+/// `structuredContent.view` of a result the app renders: untrusted-text marking (ADR-020) leaves such a view model
+/// unmarked, since it goes to the app and not to the model (which reads the marked text part).
+pub use pmb_core::untrusted::{UI_VIEW_KEY as VIEW_KEY, UI_VIEW_VALUE as VIEW_VALUE};
 /// Tools only the app may call; a client without the extension does not list them.
 pub const APP_ONLY_TOOLS: &[&str] = &["get_email_view", "prepare_chat_message"];
 const APP_HTML: &str = include_str!("apps/mail.html");

@@ -324,3 +324,105 @@ async fn a_stream_is_confirmed_delivers_on_arrival_beats_when_quiet_and_stops_wh
     );
     assert!(!sent.iter().any(|(m, _)| m == "notifications/events/error"));
 }
+
+/// ADR-020: events/poll and events/stream skip the tool layer, so their payloads carry the marking themselves.
+#[tokio::test]
+async fn with_untrusted_marking_poll_and_stream_payloads_are_marked() {
+    use pmb_core::untrusted::{BEGIN, END};
+    let marked = |text: &Value| {
+        let text = text.as_str().unwrap();
+        text.starts_with(BEGIN) && text.ends_with(">>") && text.contains(END)
+    };
+    let rig = Rig::start_with(
+        vec![("owner@example.com", inbox(Vec::new()))],
+        pmb_core::types::ProtonRuntimeConfig {
+            untrusted_marking: true,
+            ..common::runtime()
+        },
+    )
+    .await;
+    let start = poll(
+        &rig,
+        json!({ "name": "email.verification_received", "arguments": {}, "cursor": null }),
+    )
+    .await;
+    rig.bridges[0].add_message(
+        "INBOX",
+        create_message(
+            2,
+            MessageOptions {
+                subject: Some("Sign in".into()),
+                from: Some("no-reply@example.com".into()),
+                body: Some("Your verification code is 604217.".into()),
+                html: Some(
+                    "<p>Your verification code is 604217.</p><a href=\"https://example.com/login?t=1\">Sign in now</a>"
+                        .into(),
+                ),
+                date: Some(Utc::now()),
+                ..MessageOptions::default()
+            },
+        ),
+    );
+    let found = poll(&rig, json!({ "name": "email.verification_received", "arguments": {}, "cursor": start["cursor"] })).await;
+    let data = &found["events"][0]["data"];
+    assert!(
+        marked(&data["subject"]) && marked(&data["fromName"]),
+        "{data}"
+    );
+    assert_eq!(data["from"], "no-reply@example.com");
+    assert_eq!(data["codes"], json!(["604217"]));
+    let links = data["links"].as_array().unwrap();
+    assert!(!links.is_empty(), "{data}");
+    for link in links {
+        assert!(marked(&link["text"]), "{link}");
+        assert!(
+            link["href"].as_str().unwrap().starts_with("https://"),
+            "{link}"
+        );
+    }
+
+    let ctx = rig.dispatcher.context();
+    let params = json!({ "name": "email.received", "arguments": { "from": "boss@corp.example" }, "cursor": null });
+    let sub = mail_events::subscription(ctx, &params).unwrap();
+    let (from, skipped) = mail_events::start(&params["cursor"], &params["maxAgeMs"]).unwrap();
+    let sent: Arc<Mutex<Vec<(String, Value)>>> = Arc::default();
+    let sink = sent.clone();
+    let send = move |method: &'static str, params: Value| {
+        sink.lock().unwrap().push((method.to_owned(), params));
+        async { Ok(()) }
+    };
+    let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
+    let streaming = mail_events::stream(
+        ctx,
+        sub,
+        from,
+        skipped,
+        mail_events::heartbeat(&json!(5000)),
+        send,
+        async {
+            let _ = stopped.await;
+        },
+    );
+    let has = |method: &str| sent.lock().unwrap().iter().any(|(m, _)| m == method);
+    let driving = async {
+        while !has("notifications/events/active") {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        rig.bridges[0].add_message("INBOX", fresh(3, "Budget", "boss@corp.example", "x"));
+        for _ in 0..600 {
+            if has("notifications/events/event") {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        stop.send(()).unwrap();
+    };
+    tokio::join!(streaming, driving);
+    let sent = sent.lock().unwrap().clone();
+    let (_, event) = sent
+        .iter()
+        .find(|(m, _)| m == "notifications/events/event")
+        .expect("an event was streamed");
+    assert!(marked(&event["data"]["subject"]), "{event}");
+    assert_eq!(event["data"]["from"], "boss@corp.example");
+}

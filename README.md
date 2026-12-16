@@ -122,6 +122,8 @@ If you set no mode at all, it is `full`. Extra safety switches:
 - `PROTONMAIL_RESTRICT_OUTBOUND_TO_SELF=true`: mail can only go to you. Great for trying it out.
 - `PROTONMAIL_SEND_DELAY_SECONDS=30`: 30 seconds to undo a send.
 
+Emails can hide instructions for the AI. Every email Claude reads is marked as "written by someone else", and the marks are taken out of anything Claude writes. If Claude copies email text, or an address it only saw inside an email, into what it sends, it must ask you first. Details: [docs/prompt-injection.md](docs/prompt-injection.md).
+
 Every change is also written to an audit log that shows if anyone edits it.
 
 ## Search index
@@ -243,6 +245,7 @@ PROTONMAIL_ALLOW_EMPTY_FOLDER='false'
 PROTONMAIL_ALLOW_UNSAFE_HTML='false'
 PROTONMAIL_SEND_DELAY_SECONDS='0'     # 0-300
 PROTONMAIL_SIGNATURE=''               # appended to sends (Proton's own signature is not applied over SMTP)
+PROTONMAIL_UNTRUSTED_MARKING='true'   # mark email text as untrusted for the AI (docs/prompt-injection.md)
 
 # Sync
 PROTONMAIL_AUTO_SYNC='true'
