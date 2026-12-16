@@ -265,7 +265,11 @@ fn target(ctx: &ToolContext, args: &Args) -> ToolResult<Bundle> {
 }
 
 /// The account of a watch id (its prefix) or of the `account` argument, and the id or name within it.
-fn watch_target(ctx: &ToolContext, args: &Args, raw: &str) -> ToolResult<(Bundle, String)> {
+pub(crate) fn watch_target(
+    ctx: &ToolContext,
+    args: &Args,
+    raw: &str,
+) -> ToolResult<(Bundle, String)> {
     match ctx.resolve_account_arg(args)? {
         Some(bundle) => Ok((bundle, raw.to_owned())),
         None => ctx.resolve_account_for_email_id(raw),

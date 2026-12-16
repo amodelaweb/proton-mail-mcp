@@ -24,6 +24,7 @@ use rmcp::{
 use serde_json::json;
 
 use crate::{
+    apps::{APP_MIME_TYPE, APP_ONLY_TOOLS, UI_EXTENSION},
     definitions::{TOOLS, Toolset, is_tool_listed, listed_tools, resolve_toolset},
     mail_prompts::listed_prompts,
 };
@@ -130,6 +131,36 @@ impl ToolDispatcher for NotConfigured {
     async fn listen_events(&self, _: SubscriptionSink, done: impl Future<Output = ()> + Send) {
         done.await;
     }
+}
+
+/// Whether the client renders MCP Apps: `io.modelcontextprotocol/ui` with the app MIME type in its capabilities, from
+/// the request's own `_meta` (2026-07-28) or else the initialize handshake (earlier revisions).
+pub fn client_supports_ui(ctx: &RequestContext<RoleServer>) -> bool {
+    ctx.client_capabilities()
+        .and_then(|capabilities| capabilities.extensions)
+        .and_then(|extensions| extensions.get(UI_EXTENSION).cloned())
+        .and_then(|ui| ui.get("mimeTypes").cloned())
+        .and_then(|types| types.as_array().cloned())
+        .is_some_and(|types| types.iter().any(|mime| mime == APP_MIME_TYPE))
+}
+
+/// The profile's tools; for a client without MCP Apps, without their UI link and without the tools only an app calls
+/// (the UI tools still answer with text).
+pub fn tools_for_client(toolset: Toolset, supports_ui: bool) -> Vec<rmcp::model::Tool> {
+    let mut tools = listed_tools(toolset);
+    if !supports_ui {
+        tools.retain(|tool| !APP_ONLY_TOOLS.contains(&tool.name.as_ref()));
+        for tool in &mut tools {
+            if let Some(meta) = tool.meta.as_mut() {
+                meta.remove("ui");
+                meta.remove("ui/resourceUri");
+                if meta.is_empty() {
+                    tool.meta = None;
+                }
+            }
+        }
+    }
+    tools
 }
 
 /// The reference's `McpError` message carries "MCP error <code>: " and the protocol layer sends it verbatim.
@@ -270,9 +301,12 @@ impl<D: ToolDispatcher> ServerHandler for McpServer<D> {
     async fn list_tools(
         &self,
         _: Option<PaginatedRequestParams>,
-        _: RequestContext<RoleServer>,
+        ctx: RequestContext<RoleServer>,
     ) -> Result<ListToolsResult, ErrorData> {
-        Ok(ListToolsResult::with_all_items(listed_tools(self.toolset)))
+        Ok(ListToolsResult::with_all_items(tools_for_client(
+            self.toolset,
+            client_supports_ui(&ctx),
+        )))
     }
 
     async fn call_tool(

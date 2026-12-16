@@ -68,10 +68,20 @@ impl Server {
     }
 
     /// A 2026-07-28 request: no handshake, the version and the client's capabilities in its own `_meta`.
-    fn modern(&mut self, version: &str, method: &str, mut params: Value) -> Value {
+    fn modern(&mut self, version: &str, method: &str, params: Value) -> Value {
+        self.modern_with(version, method, params, json!({}))
+    }
+
+    fn modern_with(
+        &mut self,
+        version: &str,
+        method: &str,
+        mut params: Value,
+        capabilities: Value,
+    ) -> Value {
         params["_meta"] = json!({
             "io.modelcontextprotocol/protocolVersion": version,
-            "io.modelcontextprotocol/clientCapabilities": {},
+            "io.modelcontextprotocol/clientCapabilities": capabilities,
             "io.modelcontextprotocol/clientInfo": { "name": "surface-test", "version": "0" },
         });
         self.request(method, params)
@@ -257,13 +267,13 @@ fn assert_matches_contract(binary: &str) {
         }
     }
 
-    // Capabilities added after parity: the MCP Events extension (ADR-022).
+    // Capabilities added after parity: the MCP Events extension (ADR-022) and MCP Apps (ADR-024).
     let extensions = actual["initialize"]["capabilities"]
         .as_object_mut()
         .and_then(|capabilities| capabilities.remove("extensions"));
     assert_eq!(
         extensions,
-        Some(json!({ "io.modelcontextprotocol/events": {} }))
+        Some(json!({ "io.modelcontextprotocol/events": {}, "io.modelcontextprotocol/ui": {} }))
     );
 
     let relaxed = |path: &str| {
@@ -294,6 +304,117 @@ fn assert_matches_contract(binary: &str) {
 #[test]
 fn the_surface_equals_the_contract_from_the_mcp_command() {
     assert_matches_contract(MCP_BIN);
+}
+
+fn tool<'a>(tools: &'a Value, name: &str) -> Option<&'a Value> {
+    tools["result"]["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|tool| tool["name"] == name)
+}
+
+#[test]
+fn the_mail_app_is_linked_only_for_a_client_that_renders_mcp_apps() {
+    let home = tempfile::tempdir().unwrap();
+    let creds = credentials(home.path());
+    let env: Vec<(&str, &str)> = creds.iter().map(|(k, v)| (*k, v.as_str())).collect();
+
+    let mut plain = Server::start(&mut command(MCP_BIN, home.path(), &env));
+    plain.initialize("2025-06-18");
+    let tools = plain.request("tools/list", json!({}));
+    let show = tool(&tools, "show_email").unwrap();
+    assert!(show.get("_meta").is_none(), "{show}");
+    assert!(tool(&tools, "show_mailbox").unwrap().get("_meta").is_none());
+    assert!(tool(&tools, "get_email_view").is_none());
+    drop(plain);
+
+    let mut app = Server::start(&mut command(MCP_BIN, home.path(), &env));
+    app.request(
+        "initialize",
+        json!({
+            "protocolVersion": "2025-11-25",
+            "capabilities": { "extensions": { "io.modelcontextprotocol/ui": { "mimeTypes": ["text/html;profile=mcp-app"] } } },
+            "clientInfo": { "name": "apps-host", "version": "0" },
+        }),
+    );
+    app.send(&json!({ "jsonrpc": "2.0", "method": "notifications/initialized" }));
+    let tools = app.request("tools/list", json!({}));
+    for name in ["show_email", "show_mailbox", "get_email_view"] {
+        assert_eq!(
+            tool(&tools, name).unwrap()["_meta"]["ui"]["resourceUri"],
+            "ui://proton-mail-mcp/mail.html",
+            "{name}"
+        );
+    }
+    // The flat key older hosts read, as Claude's helper writes it.
+    assert_eq!(
+        tool(&tools, "show_email").unwrap()["_meta"]["ui/resourceUri"],
+        "ui://proton-mail-mcp/mail.html"
+    );
+    assert_eq!(
+        tool(&tools, "get_email_view").unwrap()["_meta"]["ui"]["visibility"],
+        json!(["app"])
+    );
+    let read = app.request(
+        "resources/read",
+        json!({ "uri": "ui://proton-mail-mcp/mail.html" }),
+    );
+    let content = &read["result"]["contents"][0];
+    assert_eq!(content["mimeType"], "text/html;profile=mcp-app");
+    assert_eq!(content["_meta"]["ui"]["prefersBorder"], true);
+    assert!(
+        content["text"]
+            .as_str()
+            .unwrap()
+            .starts_with("<!DOCTYPE html>")
+    );
+}
+
+/// 2026-07-28 (ADR-023, ADR-024): the extension is in server/discover, and each request's own capabilities decide
+/// whether the app's tools are listed, with no handshake to remember them.
+#[test]
+fn the_mail_app_follows_each_2026_07_28_request() {
+    let home = tempfile::tempdir().unwrap();
+    let creds = credentials(home.path());
+    let env: Vec<(&str, &str)> = creds.iter().map(|(k, v)| (*k, v.as_str())).collect();
+    let mut server = Server::start(&mut command(MCP_BIN, home.path(), &env));
+    let discover = server.modern("2026-07-28", "server/discover", json!({}));
+    assert_eq!(
+        discover["result"]["capabilities"]["extensions"]["io.modelcontextprotocol/ui"],
+        json!({}),
+        "{discover}"
+    );
+    let ui = json!({ "extensions": { "io.modelcontextprotocol/ui": { "mimeTypes": ["text/html;profile=mcp-app"] } } });
+    for renders in [true, false, true] {
+        let capabilities = if renders { ui.clone() } else { json!({}) };
+        let tools = server.modern_with("2026-07-28", "tools/list", json!({}), capabilities);
+        assert_eq!(
+            tool(&tools, "get_email_view").is_some(),
+            renders,
+            "{renders}"
+        );
+        assert_eq!(
+            tool(&tools, "prepare_chat_message").is_some(),
+            renders,
+            "{renders}"
+        );
+        let show = tool(&tools, "show_email").unwrap();
+        assert_eq!(
+            show["_meta"]["ui"]["resourceUri"] == "ui://proton-mail-mcp/mail.html",
+            renders,
+            "{show}"
+        );
+    }
+    let read = server.modern(
+        "2026-07-28",
+        "resources/read",
+        json!({ "uri": "ui://proton-mail-mcp/mail.html" }),
+    );
+    assert_eq!(
+        read["result"]["contents"][0]["mimeType"], "text/html;profile=mcp-app",
+        "{read}"
+    );
 }
 
 #[test]

@@ -2060,7 +2060,7 @@ async fn mail_events_are_polled_and_streamed_over_http() {
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
     let event = seen("notifications/events/event").expect("events/event");
-    assert_eq!(event["params"]["data"]["subject"], "Budget");
+    assert_eq!(marked_text(&event["params"]["data"]["subject"]), "Budget");
     streaming.abort();
 
     let polled = request(
@@ -2114,4 +2114,65 @@ async fn an_address_from_marked_mail_text_gates_the_later_2026_07_28_send_of_its
     let (error, text) = tool_result(&other);
     assert!(!error, "{text}");
     assert_eq!(server.sent(), 1);
+}
+
+/// A subject the server marked as untrusted mail text (ADR-020, on by default), with the marks taken out.
+fn marked_text(value: &serde_json::Value) -> String {
+    let text = value.as_str().unwrap();
+    assert!(text.starts_with(pmb_core::untrusted::BEGIN), "{text}");
+    pmb_core::untrusted::strip(text).0.into_owned()
+}
+
+/// ADR-024 on 2026-07-28 (ADR-023): the mail app's tools are listed for a request that declares the ui extension and
+/// answer without a session.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_mail_app_works_without_a_session() {
+    let key = TestKey::ec("k1");
+    let idp = Idp::start(&[&key]).await;
+    let message = create_message(
+        1,
+        MessageOptions {
+            subject: Some("Lunch".into()),
+            from: Some("ann@example.com".into()),
+            body: Some("Noon at the usual place?".into()),
+            ..MessageOptions::default()
+        },
+    );
+    let server = Server::start_with(Some(&idp), &[], vec![message]).await;
+    let token = key.sign(&idp.claims("alice", "mail.read"));
+    let ui = || json!({ "extensions": { "io.modelcontextprotocol/ui": { "mimeTypes": ["text/html;profile=mcp-app"] } } });
+    let listed = |answer: Raw| {
+        let tools = answer.message.unwrap()["result"]["tools"].clone();
+        tools
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|tool| tool["name"] == "get_email_view")
+    };
+    let app = modern(&server, Some(&token), MODERN, "tools/list", json!({}), ui()).await;
+    assert!(listed(app));
+    let plain = modern(
+        &server,
+        Some(&token),
+        MODERN,
+        "tools/list",
+        json!({}),
+        json!({}),
+    )
+    .await;
+    assert!(!listed(plain));
+    let id = create_email_id("INBOX", 1, Some("1"));
+    for (name, args) in [
+        ("show_email", json!({ "emailId": id })),
+        ("get_email_view", json!({ "emailId": id })),
+        ("show_mailbox", json!({ "folder": "INBOX" })),
+    ] {
+        let answer = modern_call(&server, &token, name, args, ui(), None).await;
+        assert!(answer.session.is_none());
+        let (error, text) = tool_result(&answer);
+        assert!(!error, "{name}: {text}");
+        let result = &answer.message.as_ref().unwrap()["result"];
+        assert_eq!(result["resultType"], "complete", "{name}");
+        assert!(result["structuredContent"].is_object(), "{name}: {result}");
+    }
 }
