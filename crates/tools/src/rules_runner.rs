@@ -28,7 +28,7 @@ use pmb_services::undo_journal::{JournalItem, MovedTo, UndoTool};
 use serde::Serialize;
 use serde_json::{Map, json};
 
-use crate::compose::{build_forward_text, prefixed_subject};
+use crate::compose::{build_forward_text, build_plain_forward_html, prefixed_subject};
 use crate::context::{AccountBundle, Bundle, ToolContext};
 use crate::dispatch::Call;
 use crate::error::ToolResult;
@@ -252,6 +252,7 @@ pub async fn forward_message(
         subject: prefixed_subject(&detail.summary.subject, "Fwd:"),
         body: build_forward_text(&detail, note),
         is_html: Some(false),
+        html_body: Some(build_plain_forward_html(&detail, note)),
         attachments: Some(
             attachments
                 .into_iter()

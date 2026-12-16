@@ -38,8 +38,9 @@ use crate::actions::{
 };
 use crate::audit::{sanitize_audit_value, with_audit};
 use crate::compose::{
-    build_forward_html, build_forward_text, build_reply_html, build_reply_text,
-    get_reply_recipients, prefixed_subject, reply_references, unique_addresses,
+    build_forward_html, build_forward_text, build_reply_html, build_reply_text, draft_html_body,
+    forward_draft_quote, get_reply_recipients, prefixed_subject, reply_draft_quote,
+    reply_references, unique_addresses,
 };
 use crate::context::{Bundle, ToolContext};
 use crate::dispatch::Call;
@@ -224,6 +225,7 @@ async fn create_draft(ctx: &ToolContext, call: &Call) -> ToolResult {
         source_email_id: None,
         source_message_id: None,
         notes: optional_string(args, "notes"),
+        quote: None,
     };
     let result = create_and_sync(ctx, call, &bundle, input).await?;
     let sources: Vec<Source> = std::iter::once(draft_source_of(&result))
@@ -294,6 +296,7 @@ fn reply_draft_input(
         source_email_id: Some(detail.summary.id.clone()),
         source_message_id: detail.summary.message_id.clone(),
         notes: optional_string(args, "notes"),
+        quote: (!is_html).then(|| reply_draft_quote(detail)),
     })
 }
 
@@ -366,6 +369,7 @@ async fn create_forward_draft(ctx: &ToolContext, call: &Call) -> ToolResult {
         source_email_id: Some(detail.summary.id.clone()),
         source_message_id: detail.summary.message_id.clone(),
         notes: optional_string(args, "notes"),
+        quote: (!is_html).then(|| forward_draft_quote(&detail)),
     };
     let result = create_and_sync(ctx, call, &bundle, input).await?;
     let sources: Vec<Source> = [draft_source_of(&result), detail_source(&detail)]
@@ -450,7 +454,11 @@ async fn get_draft(ctx: &ToolContext, call: &Call) -> ToolResult {
     let draft = ctx.present_draft(&bundle, bundle.drafts.get_draft(&id)?);
     // Attachment bytes only on request (one 1 MiB attachment is ~1M tokens, serialized twice).
     let response = if flag(args, "includeAttachmentContent", false)? {
-        serde_json::to_value(&draft).unwrap_or(Value::Null)
+        let mut value = serde_json::to_value(&draft).unwrap_or(Value::Null);
+        if let Some(map) = value.as_object_mut() {
+            map.shift_remove("quote");
+        }
+        value
     } else {
         redact_draft_attachments_for_listing(&draft)
     };
@@ -718,6 +726,7 @@ fn draft_payload(draft: &DraftRecord) -> SendEmailInput {
         in_reply_to: draft.in_reply_to.clone(),
         references: draft.references.clone(),
         attachments: Some(draft.attachments.clone()),
+        html_body: draft_html_body(draft),
         append_signature: Some(false),
         ..SendEmailInput::default()
     }

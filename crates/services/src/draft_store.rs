@@ -13,8 +13,8 @@ use pmb_core::js::{now_iso, now_millis};
 use pmb_core::logger::{error_data, logger};
 use pmb_core::own_record::own_record;
 use pmb_core::types::{
-    DraftMode, DraftRecord, DraftSendResult, DraftStatus, EmailAttachmentInput, Priority,
-    ProtonMailConfig, RemoteDraftRef, RemoteSyncState,
+    DraftMode, DraftQuote, DraftRecord, DraftSendResult, DraftStatus, EmailAttachmentInput,
+    Priority, ProtonMailConfig, RemoteDraftRef, RemoteSyncState,
 };
 use serde::Serialize;
 use serde_json::{Map, Value, json};
@@ -26,7 +26,7 @@ use crate::store::{clean_orphaned_temp_files, read_json_store, save_json_store};
 const SOURCE: &str = "DraftStoreService";
 
 // Every key of a serialized DraftRecord.
-const DRAFT_FIELDS: [&str; 26] = [
+const DRAFT_FIELDS: [&str; 27] = [
     "id",
     "status",
     "mode",
@@ -49,6 +49,7 @@ const DRAFT_FIELDS: [&str; 26] = [
     "sourceEmailId",
     "sourceMessageId",
     "notes",
+    "quote",
     "remoteSyncState",
     "remoteSyncError",
     "remoteDraft",
@@ -151,6 +152,7 @@ pub struct CreateDraftInput {
     pub source_email_id: Option<String>,
     pub source_message_id: Option<String>,
     pub notes: Option<String>,
+    pub quote: Option<DraftQuote>,
 }
 
 /// An edit of a draft: `None` keeps the stored value.
@@ -327,6 +329,7 @@ impl DraftStoreService {
                 source_email_id: input.source_email_id,
                 source_message_id: input.source_message_id,
                 notes: input.notes,
+                quote: input.quote,
                 remote_sync_state: RemoteSyncState::LocalOnly,
                 remote_sync_error: None,
                 remote_draft: None,

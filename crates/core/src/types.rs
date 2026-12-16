@@ -375,6 +375,13 @@ pub enum RemoteSyncState {
     SyncFailed,
 }
 
+/// `text` is the tail the quote added to a plain-text draft body; `html` is the same quote with the original's own HTML.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct DraftQuote {
+    pub text: String,
+    pub html: String,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DraftRecord {
@@ -409,6 +416,9 @@ pub struct DraftRecord {
     pub source_message_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub notes: Option<String>,
+    /// The quoted original of a plain-text reply or forward draft, so sending adds an HTML alternative with it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub quote: Option<DraftQuote>,
     pub remote_sync_state: RemoteSyncState,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub remote_sync_error: Option<String>,

@@ -29,9 +29,9 @@ use serde_json::{Map, Value, json};
 use crate::actions::verify_sent_copy;
 use crate::audit::with_audit;
 use crate::compose::{
-    build_forward_html, build_forward_text, build_reply_html, build_reply_text,
-    extract_unsubscribe_info, get_reply_recipients, prefixed_subject, reply_references,
-    unique_addresses,
+    build_forward_html, build_forward_text, build_plain_forward_html, build_plain_reply_html,
+    build_reply_html, build_reply_text, extract_unsubscribe_info, get_reply_recipients,
+    prefixed_subject, reply_references, unique_addresses,
 };
 use crate::context::{Args, Bundle, ToolContext};
 use crate::dispatch::Call;
@@ -482,7 +482,11 @@ fn quoted_reply(
     } else {
         build_reply_text(detail, &signed.body)
     };
-    let html = signed.html_body.map(|html| build_reply_html(detail, &html));
+    let html = match signed.html_body {
+        Some(html) => Some(build_reply_html(detail, &html)),
+        None if !given.is_html => Some(build_plain_reply_html(detail, &signed.body)),
+        None => None,
+    };
     (body, html)
 }
 
@@ -900,10 +904,11 @@ async fn forward_email(ctx: &ToolContext, call: &Call) -> ToolResult {
         Some(flag(args, "appendSignature", true)?),
         given.is_html,
     );
-    let html_body = signed
-        .html_body
-        .as_deref()
-        .map(|html| build_forward_html(&detail, Some(html)));
+    let html_body = match signed.html_body.as_deref() {
+        Some(html) => Some(build_forward_html(&detail, Some(html))),
+        None if !given.is_html => Some(build_plain_forward_html(&detail, Some(&signed.body))),
+        None => None,
+    };
     let body = if given.is_html {
         build_forward_html(&detail, Some(&signed.body))
     } else {
