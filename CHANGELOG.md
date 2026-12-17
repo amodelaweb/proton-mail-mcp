@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.3.5](https://github.com/amodelaweb/proton-mail-mcp/compare/v1.3.4...v1.3.5) (2026-12-17)
+
+
+### ⚡ Performance
+
+* list only real attachments in summaries ([#37](https://github.com/amodelaweb/proton-mail-mcp/issues/37)) ([9e4df63](https://github.com/amodelaweb/proton-mail-mcp/commit/9e4df63d01a6fe88489dafaf64d50e5633b22ba6))
+
 ## [1.3.4](https://github.com/amodelaweb/proton-mail-mcp/compare/v1.3.3...v1.3.4) (2026-12-17)
 
 
