@@ -707,8 +707,13 @@ impl SimpleImapService {
 
     /// A comma-separated list of folders, unless the whole string names a real folder ("Client A, Inc."); every
     /// selectable folder when empty.
+    /// A folder, a comma-separated list, `*` (every real folder, as a search without folder covers), or every
+    /// selectable folder when none is given.
     pub(crate) async fn resolve_folders(&self, folder: Option<&str>) -> Result<Vec<String>> {
         if let Some(input) = folder.map(str::trim).filter(|f| !f.is_empty()) {
+            if input == ALL_REAL_FOLDERS {
+                return self.real_folders().await;
+            }
             if input.contains(',')
                 && self
                     .get_folder_structure()
@@ -772,8 +777,7 @@ impl SimpleImapService {
 
     /// The folders a search without folder, label or role covers: every real folder (from the cached folder list).
     pub async fn all_folders_search_scope(&self) -> Result<Vec<String>> {
-        self.resolve_search_folders(&SearchEmailsInput::default())
-            .await
+        self.real_folders().await
     }
 
     /// An explicit folder as given; otherwise every real folder, not the All Mail / Labels / Starred views, unless
@@ -789,6 +793,11 @@ impl SimpleImapService {
         {
             return self.resolve_folders(input.folder.as_deref()).await;
         }
+        self.real_folders().await
+    }
+
+    /// Every real folder: not the All Mail / Labels / Starred views (all of them on a server without real ones).
+    async fn real_folders(&self) -> Result<Vec<String>> {
         let selectable: Vec<FolderInfo> = self
             .get_folder_structure()
             .await?

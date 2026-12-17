@@ -633,11 +633,6 @@ impl Conn {
         result
     }
 
-    /// A command whose caller gave up is still unanswered (`settle` reads its reply off).
-    pub(crate) fn is_unsettled(&self) -> bool {
-        self.in_flight.is_some()
-    }
-
     /// Reads off the reply of a command whose caller timed out, so the connection can take the next one. Only a
     /// command older than the socket timeout (imapflow's limit for a silent server) gives up on the connection.
     pub(crate) async fn settle(&mut self) -> Result<()> {

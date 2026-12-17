@@ -91,7 +91,7 @@ nothing.
 - At most 100 watches per account. A watch that ended more than a week ago is removed when another is created.
 - `wait_for_mail_match` waits at most 300 seconds per call. Mail that arrived up to 15 minutes before the call counts
   for filters given inline; for a watch, mail since its creation. `since` sets it explicitly.
-- Watches see the folders the index syncs (`PROTONMAIL_AUTO_SYNC_FOLDER`, INBOX by default). `wait_for_mail_match`
+- Watches see the folders the index syncs (`PROTONMAIL_AUTO_SYNC_FOLDER`, INBOX and Sent by default, `*` for every real folder). `wait_for_mail_match`
   also syncs the folder its filters name.
 - Body, link and entity filters read the body of new candidates (at most 10 per check); the rest is enriched later in
   the background.

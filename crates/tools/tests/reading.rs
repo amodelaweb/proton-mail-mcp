@@ -964,3 +964,43 @@ async fn a_twenty_hit_search_over_87_folders_answers_in_compact_text() {
         answer.text.len()
     );
 }
+
+/// PROTONMAIL_AUTO_SYNC_FOLDER=* with a full sync: the background sync indexes every real folder, so an all-folders
+/// search answers from the index and finds mail filed outside INBOX and Sent.
+#[tokio::test(flavor = "multi_thread")]
+async fn with_every_folder_synced_an_all_folders_search_answers_from_the_index() {
+    let mut folders = inbox_and_sent(vec![dated(1, "Booking reminder", 9)]);
+    folders.push((
+        "Folders/Travel".into(),
+        pmb_mail::testing::fake_bridge::FakeFolder::new(3, vec![dated(2, "Booking receipt", 10)]),
+    ));
+    let bridge = common::bridge("owner@example.com", folders).await;
+    let dir = tempfile::tempdir().unwrap();
+    let mut config = common::config(
+        vec![common::account(
+            "owner@example.com",
+            bridge.port,
+            &dir.path().display().to_string(),
+        )],
+        common::runtime(),
+    );
+    config.auto_sync = true;
+    config.runtime.auto_sync_folder = Some("*".into());
+    config.runtime.auto_sync_full = true;
+    config.runtime.startup_sync = false;
+    config.runtime.idle_watch_enabled = false;
+    let dispatcher = pmb_tools::Dispatcher::new(config).unwrap();
+    dispatcher.start_background_work();
+    let ran = common::call(&dispatcher, "run_background_sync", json!({})).await;
+    assert!(!ran.error, "{}", ran.text);
+    let answer = common::call(
+        &dispatcher,
+        "search_emails",
+        json!({ "subject": "booking" }),
+    )
+    .await
+    .json
+    .unwrap();
+    assert_eq!(answer["source"], "index", "{answer}");
+    assert_eq!(subjects(&answer), ["Booking receipt", "Booking reminder"]);
+}

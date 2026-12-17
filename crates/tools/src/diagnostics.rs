@@ -337,7 +337,8 @@ async fn run_doctor(ctx: &ToolContext, call: &Call) -> ToolResult {
     let drafts = primary.drafts.list_drafts(true)?;
 
     let idle_probe = if include_idle_probe {
-        // autoSyncFolder is a list ("INBOX,Sent") but IDLE watches one mailbox per connection: the first one.
+        // autoSyncFolder is a list ("INBOX,Sent") but IDLE watches one mailbox per connection: the first one (INBOX
+        // for `*`, every real folder), as the background sync does.
         let folder = ctx
             .config
             .runtime
@@ -345,7 +346,7 @@ async fn run_doctor(ctx: &ToolContext, call: &Call) -> ToolResult {
             .as_deref()
             .and_then(|list| list.split(',').next())
             .map(str::trim)
-            .filter(|f| !f.is_empty())
+            .filter(|f| !f.is_empty() && *f != "*")
             .unwrap_or("INBOX");
         match primary
             .imap

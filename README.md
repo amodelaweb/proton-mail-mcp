@@ -250,7 +250,7 @@ PROTONMAIL_UNTRUSTED_MARKING='true'   # mark email text as untrusted for the AI 
 
 # Sync
 PROTONMAIL_AUTO_SYNC='true'
-PROTONMAIL_AUTO_SYNC_FOLDER='INBOX,Sent'
+PROTONMAIL_AUTO_SYNC_FOLDER='INBOX,Sent' # '*' = every real folder (with AUTO_SYNC_FULL, search_emails answers from the index)
 PROTONMAIL_AUTO_SYNC_FULL='false'
 PROTONMAIL_AUTO_SYNC_LIMIT_PER_FOLDER='100'   # 1-500
 PROTONMAIL_STARTUP_SYNC='true'

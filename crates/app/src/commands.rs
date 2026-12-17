@@ -962,7 +962,7 @@ async fn run_report() -> anyhow::Result<()> {
             entry["index"] = index_entry;
             // Folder names can be as private as an address: only how many are synced.
             entry["backgroundSync"] = json!({
-                "syncedFolderCount": bundle.imap.get_sync_folder_list().len(),
+                "syncedFolderCount": bundle.imap.get_sync_folder_list().await.len(),
                 "full": to_value(&bundle.background_sync.get_status()).get("full").cloned().unwrap_or(Value::Null),
             });
             accounts.push(entry);

@@ -782,3 +782,40 @@ async fn concurrent_all_folders_searches_share_the_read_connections_instead_of_q
     // The main connection and the label pool: no more.
     assert!(bridge.logins() <= 4, "{}", bridge.logins());
 }
+
+/// A search the budget cut leaves its SEARCH unanswered on the connection. Whatever takes that connection next (a
+/// LIST, another search, a write) waits READ_SETTLE_MS for it at most, then works on a fresh connection, instead of
+/// waiting for Bridge to finish the abandoned search (up to the 300 s socket timeout).
+#[tokio::test]
+async fn a_search_cut_by_the_budget_does_not_hold_up_the_calls_after_it() {
+    let bridge = bridge_with(vec![(
+        "INBOX".into(),
+        FakeFolder::new(1, vec![titled(1, "hit inbox")]).special("\\Inbox"),
+    )])
+    .await;
+    bridge.delay_next("UID SEARCH", 600_000);
+    let mut service = service(&bridge);
+    service.set_search_budget(std::time::Duration::from_millis(500));
+    let cut = service.search_emails(&subject_search("hit")).await.unwrap();
+    assert!(cut.incomplete);
+
+    let within = std::time::Duration::from_secs(5);
+    let started = std::time::Instant::now();
+    let folders = tokio::time::timeout(within, service.get_folders(true))
+        .await
+        .expect("get_folders waited for the abandoned SEARCH")
+        .unwrap();
+    assert!(folders.iter().any(|f| f.path == "INBOX"));
+    let again = tokio::time::timeout(within, service.search_emails(&subject_search("hit")))
+        .await
+        .expect("the next search waited for the abandoned SEARCH")
+        .unwrap();
+    assert_eq!(again.emails.len(), 1);
+    let id = again.emails[0].id.clone();
+    tokio::time::timeout(within, service.mark_email_read(&id, true, None))
+        .await
+        .expect("a write waited for the abandoned SEARCH")
+        .unwrap();
+    assert!(bridge.folder("INBOX").unwrap().messages[0].has_flag("\\Seen"));
+    assert!(started.elapsed() < within, "{:?}", started.elapsed());
+}
