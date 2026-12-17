@@ -781,3 +781,186 @@ async fn an_unknown_account_is_an_error_for_every_reading_tool() {
         );
     }
 }
+
+/// A dispatcher whose background sync keeps the index current, over a Bridge holding `folders`; the index holds the
+/// `synced` folders.
+async fn fresh_index_rig(
+    folders: Vec<(String, pmb_mail::testing::fake_bridge::FakeFolder)>,
+    synced: &[&str],
+) -> (
+    pmb_mail::testing::fake_bridge::FakeBridge,
+    pmb_tools::Dispatcher,
+    tempfile::TempDir,
+) {
+    let bridge = common::bridge("owner@example.com", folders).await;
+    let dir = tempfile::tempdir().unwrap();
+    let mut config = common::config(
+        vec![common::account(
+            "owner@example.com",
+            bridge.port,
+            &dir.path().display().to_string(),
+        )],
+        common::runtime(),
+    );
+    config.auto_sync = true;
+    config.runtime.startup_sync = false;
+    config.runtime.idle_watch_enabled = false;
+    let dispatcher = pmb_tools::Dispatcher::new(config).unwrap();
+    for folder in synced {
+        let synced = common::call(&dispatcher, "sync_emails", json!({ "folder": folder })).await;
+        assert!(!synced.error, "{}", synced.text);
+    }
+    (bridge, dispatcher, dir)
+}
+
+fn inbox_and_sent(
+    inbox: Vec<FakeMessage>,
+) -> Vec<(String, pmb_mail::testing::fake_bridge::FakeFolder)> {
+    use pmb_mail::testing::fake_bridge::FakeFolder;
+    vec![
+        ("INBOX".into(), FakeFolder::new(1, inbox)),
+        (
+            "Sent".into(),
+            FakeFolder::new(2, Vec::new()).special("\\Sent"),
+        ),
+    ]
+}
+
+/// While the background sync keeps an index of every real folder current, search_emails over every folder answers
+/// from it, newest first, without a live SEARCH, and says what it matched; a filter the index cannot read the same
+/// way, or an explicit folder, searches live.
+#[tokio::test(flavor = "multi_thread")]
+async fn search_emails_over_every_folder_answers_from_a_fresh_index_and_searches_live_otherwise() {
+    let (bridge, dispatcher, _dir) = fresh_index_rig(
+        inbox_and_sent(vec![
+            dated(1, "Quarterly report", 9),
+            dated(2, "Quarterly budget", 10),
+            dated(3, "Hello", 11),
+        ]),
+        &["INBOX", "Sent"],
+    )
+    .await;
+    let search = |args: Value| common::call(&dispatcher, "search_emails", args);
+    let text_searches = || {
+        bridge
+            .commands()
+            .iter()
+            .filter(|c| c.contains("SEARCH") && c.contains("TEXT"))
+            .count()
+    };
+
+    // Before the background sync runs, the index is not kept current: live.
+    let live = search(json!({ "query": "quarterly" })).await.json.unwrap();
+    assert_eq!(live["source"], "live");
+    assert_eq!(live["folderCount"], 2);
+    assert!(live.get("folders").is_none());
+
+    dispatcher.start_background_work();
+    let before = text_searches();
+    let indexed = search(json!({ "query": "quarterly" })).await.json.unwrap();
+    assert_eq!(indexed["source"], "index", "{indexed}");
+    assert!(indexed["lastSyncAt"].is_string());
+    assert!(
+        indexed["matched"]
+            .as_str()
+            .unwrap()
+            .contains("not the full body")
+    );
+    assert_eq!(subjects(&indexed), ["Quarterly budget", "Quarterly report"]);
+    assert_eq!(indexed["totalMatched"], 2);
+    assert_eq!(indexed["hasMore"], false);
+    assert!(indexed["emails"][0].get("preview").is_none());
+    assert_eq!(text_searches(), before, "no live SEARCH");
+
+    for (args, why) in [
+        (
+            json!({ "query": "quarterly", "to": "x@y.com" }),
+            "to: the index also matches Cc/Bcc",
+        ),
+        (
+            json!({ "query": "from:a@x.com" }),
+            "a query shortcut IMAP reads as words",
+        ),
+        (
+            json!({ "query": "quarterly", "sizeLarger": 1 }),
+            "size is not indexed",
+        ),
+        (
+            json!({ "query": "quarterly", "folder": "INBOX" }),
+            "an explicit folder",
+        ),
+    ] {
+        let answer = search(args).await.json.unwrap();
+        assert_eq!(answer["source"], "live", "{why}");
+    }
+    let explicit = search(json!({ "query": "quarterly", "folder": "INBOX" }))
+        .await
+        .json
+        .unwrap();
+    assert_eq!(explicit["folders"], json!(["INBOX"]));
+}
+
+/// The background sync indexes INBOX and Sent by default: with mail filed in a folder the index never synced, an
+/// all-folders search goes live and finds it.
+#[tokio::test(flavor = "multi_thread")]
+async fn search_emails_searches_live_when_the_index_lacks_a_real_folder() {
+    let mut folders = inbox_and_sent(vec![dated(1, "Booking reminder", 9)]);
+    folders.push((
+        "Folders/Travel".into(),
+        pmb_mail::testing::fake_bridge::FakeFolder::new(3, vec![dated(2, "Booking receipt", 10)]),
+    ));
+    let (_bridge, dispatcher, _dir) = fresh_index_rig(folders, &["INBOX", "Sent"]).await;
+    dispatcher.start_background_work();
+    let answer = common::call(
+        &dispatcher,
+        "search_emails",
+        json!({ "subject": "booking" }),
+    )
+    .await
+    .json
+    .unwrap();
+    assert_eq!(answer["source"], "live", "{answer}");
+    assert_eq!(subjects(&answer), ["Booking receipt", "Booking reminder"]);
+}
+
+/// The text of a 20-hit search over a mailbox with 87 folders: compact JSON and a folder count instead of the folder
+/// list.
+#[tokio::test]
+async fn a_twenty_hit_search_over_87_folders_answers_in_compact_text() {
+    let mut folders = inbox(
+        (1..=20)
+            .map(|uid| {
+                message(
+                    uid,
+                    &format!("Booking confirmation {uid}"),
+                    "noreply@booking.com",
+                )
+            })
+            .collect(),
+    );
+    folders.extend((0..84).map(|i| {
+        (
+            format!("Folders/Trips {i:02}"),
+            pmb_mail::testing::fake_bridge::FakeFolder::new(100 + i, Vec::new()),
+        )
+    }));
+    let rig = Rig::start(vec![("owner@example.com", folders)]).await;
+    let answer = rig
+        .call("search_emails", json!({ "query": "booking", "limit": 20 }))
+        .await;
+    let found = answer.json.clone().unwrap();
+    assert_eq!(found["returned"], 20);
+    assert_eq!(found["folderCount"], 87);
+    let pretty = serde_json::to_string_pretty(&found).unwrap();
+    println!(
+        "search_emails text: {} bytes (pretty-printed: {} bytes)",
+        answer.text.len(),
+        pretty.len()
+    );
+    assert!(!answer.text.contains('\n'));
+    assert!(
+        answer.text.len() < pretty.len() * 2 / 3,
+        "{}",
+        answer.text.len()
+    );
+}

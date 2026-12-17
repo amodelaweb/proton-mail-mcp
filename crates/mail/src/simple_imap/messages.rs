@@ -65,6 +65,33 @@ pub struct SearchResult {
     pub total_matched: u64,
     pub has_more: bool,
     pub emails: Vec<EmailSummary>,
+    /// The budget ran out before every folder was searched: the result covers the others only.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub incomplete: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub folders_not_searched: Option<u64>,
+    /// `folders` is every real folder (no folder, label or role was asked for).
+    #[serde(skip)]
+    pub all_folders: bool,
+}
+
+/// One folder's part of a search.
+struct FolderHits {
+    emails: Vec<EmailSummary>,
+    matched: usize,
+    unexamined: bool,
+}
+
+/// What every folder of one search shares.
+struct SearchPlan<'a> {
+    input: &'a SearchEmailsInput,
+    imap_input: SearchEmailsInput,
+    non_ascii: Option<pmb_core::helpers::NonAsciiCriteria>,
+    query: String,
+    limit: usize,
+    has_local_only_filters: bool,
+    include_snippet: bool,
+    needs_body: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -345,6 +372,13 @@ fn invalid_date(error: pmb_core::dates::InvalidDateError) -> MailError {
 }
 
 /// The IMAP SEARCH for the server-side criteria of `input` (imapflow's search compiler, ascending keys).
+/// No folder, label or mailbox role: the search covers every real folder.
+pub fn is_all_folders_search(input: &SearchEmailsInput) -> bool {
+    input.folder.as_deref().is_none_or(|f| f.trim().is_empty())
+        && input.label.as_deref().is_none_or(str::is_empty)
+        && input.mailbox_role.as_deref().is_none_or(str::is_empty)
+}
+
 pub(crate) fn build_search_query(input: &SearchEmailsInput) -> Result<String> {
     let mut parts: Vec<String> = Vec::new();
     let mut text = |key: &str, value: &Option<String>| {
@@ -736,6 +770,12 @@ impl SimpleImapService {
             .then(Vec::new))
     }
 
+    /// The folders a search without folder, label or role covers: every real folder (from the cached folder list).
+    pub async fn all_folders_search_scope(&self) -> Result<Vec<String>> {
+        self.resolve_search_folders(&SearchEmailsInput::default())
+            .await
+    }
+
     /// An explicit folder as given; otherwise every real folder, not the All Mail / Labels / Starred views, unless
     /// the query is about labels or roles.
     async fn resolve_search_folders(&self, input: &SearchEmailsInput) -> Result<Vec<String>> {
@@ -1008,8 +1048,10 @@ impl SimpleImapService {
     }
 
     pub async fn search_emails(&self, input: &SearchEmailsInput) -> Result<SearchResult> {
+        let started = Instant::now();
         let limit = clamp(input.limit.map(i64::from), 50, 1, 250) as usize;
         let label_folders = self.resolve_label_folders(input).await?;
+        let all_folders = label_folders.is_none() && is_all_folders_search(input);
         let folders = match &label_folders {
             Some(folders) => folders.clone(),
             None => self.resolve_search_folders(input).await?,
@@ -1030,120 +1072,38 @@ impl SimpleImapService {
                 .as_deref()
                 .is_some_and(|v| !v.is_empty())
             || input.mailbox_role.as_deref().is_some_and(|v| !v.is_empty());
-        let include_snippet = input.include_snippet == Some(true);
-        let needs_body = non_ascii.as_ref().is_some_and(|c| c.query.is_some());
+        let plan = SearchPlan {
+            input,
+            needs_body: non_ascii.as_ref().is_some_and(|c| c.query.is_some()),
+            imap_input,
+            non_ascii,
+            query,
+            limit,
+            has_local_only_filters,
+            include_snippet: input.include_snippet == Some(true),
+        };
+
+        let hits = if all_folders {
+            let budget = self.search_budget.saturating_sub(started.elapsed());
+            self.search_folders_within(&folders, &plan, budget).await?
+        } else {
+            let mut hits = Vec::with_capacity(folders.len());
+            for folder in &folders {
+                let mut mailbox = self.with_mailbox(folder, true).await?;
+                hits.push(self.search_folder(&mut mailbox, folder, &plan).await?);
+            }
+            hits
+        };
+        let not_searched = folders.len() - hits.len();
 
         let mut collected: Vec<EmailSummary> = Vec::new();
         let mut total_matched = 0usize;
         let mut any_unexamined = false;
-
-        for folder in &folders {
-            let mut mailbox = self.with_mailbox(folder, true).await?;
-            let uids = self.search_uids(&mut mailbox, &query, &imap_input).await?;
-            total_matched += uids.len();
-            if uids.is_empty() {
-                continue;
-            }
-            let fetch_query = if include_snippet || needs_body {
-                FETCH_DETAIL
-            } else {
-                FETCH_SUMMARY
-            };
-            let uid_validity = mailbox.uid_validity();
-
-            if !has_local_only_filters {
-                // Newest by INTERNALDATE: UID order does not track date order after an import.
-                let targets = if uids.len() > limit {
-                    let dated: Vec<(u32, i64)> = self
-                        .dated(&mut mailbox, &uids)
-                        .await?
-                        .iter()
-                        .map(|m| (m.uid, millis(m)))
-                        .collect();
-                    pick_newest_uids(&dated, limit)
-                } else {
-                    uids.iter().rev().copied().collect()
-                };
-                for message in mailbox.fetch(&uid_set(&targets), fetch_query, true).await? {
-                    let summary = to_summary(folder, &message, uid_validity.as_deref());
-                    let enriched = if include_snippet {
-                        self.enrich_from_source(summary, &message)
-                    } else {
-                        summary
-                    };
-                    self.cache_message(&enriched);
-                    collected.push(enriched);
-                }
-                continue;
-            }
-
-            // A local-only filter narrows the final result: walk every candidate newest first in bounded batches and
-            // stop once `limit` genuine matches are found, instead of filtering only the newest `limit`.
-            let batch_size = limit.max(SEARCH_FILTER_BATCH_SIZE);
-            let dated_messages = self.dated(&mut mailbox, &uids).await?;
-            let dated: Vec<(u32, i64)> =
-                dated_messages.iter().map(|m| (m.uid, millis(m))).collect();
-            // BODYSTRUCTURE already answers hasAttachment: candidates that fail it are never fetched in detail.
-            let has_attachment_by_uid: Option<HashMap<u32, bool>> =
-                input.has_attachment.map(|_| {
-                    dated_messages
-                        .iter()
-                        .map(|m| {
-                            (
-                                m.uid,
-                                !extract_attachments(m.body_structure.as_ref()).is_empty(),
-                            )
-                        })
-                        .collect()
-                });
-            let mut ordered = pick_newest_uids(&dated, dated.len());
-            let mut scan_truncated = false;
-            if non_ascii.is_some() && ordered.len() > NON_ASCII_SCAN_CAP {
-                ordered.truncate(NON_ASCII_SCAN_CAP);
-                scan_truncated = true;
-            }
-            if let (Some(map), Some(wanted)) = (&has_attachment_by_uid, input.has_attachment) {
-                ordered.retain(|uid| map.get(uid) == Some(&wanted));
-            }
-            let mut results: Vec<EmailSummary> = Vec::new();
-            let mut more_remain = false;
-            let mut offset = 0;
-            while offset < ordered.len() {
-                let batch = &ordered[offset..(offset + batch_size).min(ordered.len())];
-                for message in mailbox.fetch(&uid_set(batch), fetch_query, true).await? {
-                    let summary = to_summary(folder, &message, uid_validity.as_deref());
-                    let parsed = if include_snippet || needs_body {
-                        message.source.as_deref().map(parse_source)
-                    } else {
-                        None
-                    };
-                    let enriched = match (&parsed, include_snippet) {
-                        (Some(parsed), true) => enrich_summary_from_parsed(summary, parsed, false),
-                        _ => summary,
-                    };
-                    self.cache_message(&enriched);
-                    if matches_local_search_filters(&enriched, input)
-                        && non_ascii.as_ref().is_none_or(|criteria| {
-                            matches_non_ascii_criteria(
-                                &enriched,
-                                criteria,
-                                parsed.as_ref().and_then(|p| p.text.as_deref()),
-                            )
-                        })
-                    {
-                        results.push(enriched);
-                    }
-                }
-                if results.len() >= limit {
-                    more_remain = offset + batch_size < ordered.len() || scan_truncated;
-                    break;
-                }
-                offset += batch_size;
-            }
-            collected.extend(results);
-            any_unexamined = any_unexamined || more_remain || scan_truncated;
+        for hit in hits {
+            total_matched += hit.matched;
+            any_unexamined = any_unexamined || hit.unexamined;
+            collected.extend(hit.emails);
         }
-
         let collected_count = collected.len();
         let deduped = dedupe_emails(collected);
         let deduped_count = deduped.len();
@@ -1158,11 +1118,12 @@ impl SimpleImapService {
         } else {
             total_matched.saturating_sub(collected_count - deduped_count)
         };
-        let has_more = if has_local_only_filters {
-            any_unexamined || deduped_count > sorted.len()
-        } else {
-            total_for_response > sorted.len()
-        };
+        let has_more = not_searched > 0
+            || if has_local_only_filters {
+                any_unexamined || deduped_count > sorted.len()
+            } else {
+                total_for_response > sorted.len()
+            };
         Ok(SearchResult {
             folders,
             limit: limit as u64,
@@ -1170,7 +1131,161 @@ impl SimpleImapService {
             total_matched: total_for_response as u64,
             has_more,
             emails: sorted,
+            incomplete: not_searched > 0,
+            folders_not_searched: (not_searched > 0).then_some(not_searched as u64),
+            all_folders,
         })
+    }
+
+    /// Every folder of an all-folders search, INBOX first, on as many read connections as are free (ADR-026); what
+    /// `budget` leaves unsearched is left out. The folders' order in the answer does not matter: it is sorted after.
+    async fn search_folders_within(
+        &self,
+        folders: &[String],
+        plan: &SearchPlan<'_>,
+        budget: Duration,
+    ) -> Result<Vec<FolderHits>> {
+        let mut order: Vec<&String> = folders.iter().collect();
+        order.sort_by_key(|folder| !folder.eq_ignore_ascii_case("INBOX"));
+        let next = std::sync::atomic::AtomicUsize::new(0);
+        let done = std::sync::Mutex::new(Vec::with_capacity(folders.len()));
+        let lane = || async {
+            while let Some(folder) =
+                order.get(next.fetch_add(1, std::sync::atomic::Ordering::SeqCst))
+            {
+                let mut mailbox = self.with_read_mailbox(folder).await?;
+                let hits = self.search_folder(&mut mailbox, folder, plan).await?;
+                drop(mailbox);
+                done.lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .push(hits);
+            }
+            Ok::<_, MailError>(())
+        };
+        let lanes = (super::labels::LABEL_POOL_SIZE + 1).min(order.len());
+        let all = futures::future::try_join_all((0..lanes).map(|_| lane()));
+        if let Ok(finished) = tokio::time::timeout(budget, all).await {
+            finished?;
+        }
+        Ok(done
+            .into_inner()
+            .unwrap_or_else(std::sync::PoisonError::into_inner))
+    }
+
+    /// One folder of a search, on a connection that has it open.
+    async fn search_folder(
+        &self,
+        mailbox: &mut Mailbox<'_>,
+        folder: &str,
+        plan: &SearchPlan<'_>,
+    ) -> Result<FolderHits> {
+        let (input, limit) = (plan.input, plan.limit);
+        let uids = self
+            .search_uids(mailbox, &plan.query, &plan.imap_input)
+            .await?;
+        let mut hits = FolderHits {
+            emails: Vec::new(),
+            matched: uids.len(),
+            unexamined: false,
+        };
+        if uids.is_empty() {
+            return Ok(hits);
+        }
+        let fetch_query = if plan.include_snippet || plan.needs_body {
+            FETCH_DETAIL
+        } else {
+            FETCH_SUMMARY
+        };
+        let uid_validity = mailbox.uid_validity();
+
+        if !plan.has_local_only_filters {
+            // Newest by INTERNALDATE: UID order does not track date order after an import.
+            let targets = if uids.len() > limit {
+                let dated: Vec<(u32, i64)> = self
+                    .dated(mailbox, &uids)
+                    .await?
+                    .iter()
+                    .map(|m| (m.uid, millis(m)))
+                    .collect();
+                pick_newest_uids(&dated, limit)
+            } else {
+                uids.iter().rev().copied().collect()
+            };
+            for message in mailbox.fetch(&uid_set(&targets), fetch_query, true).await? {
+                let summary = to_summary(folder, &message, uid_validity.as_deref());
+                let enriched = if plan.include_snippet {
+                    self.enrich_from_source(summary, &message)
+                } else {
+                    summary
+                };
+                self.cache_message(&enriched);
+                hits.emails.push(enriched);
+            }
+            return Ok(hits);
+        }
+
+        // A local-only filter narrows the final result: walk every candidate newest first in bounded batches and
+        // stop once `limit` genuine matches are found, instead of filtering only the newest `limit`.
+        let batch_size = limit.max(SEARCH_FILTER_BATCH_SIZE);
+        let dated_messages = self.dated(mailbox, &uids).await?;
+        let dated: Vec<(u32, i64)> = dated_messages.iter().map(|m| (m.uid, millis(m))).collect();
+        // BODYSTRUCTURE already answers hasAttachment: candidates that fail it are never fetched in detail.
+        let has_attachment_by_uid: Option<HashMap<u32, bool>> = input.has_attachment.map(|_| {
+            dated_messages
+                .iter()
+                .map(|m| {
+                    (
+                        m.uid,
+                        !extract_attachments(m.body_structure.as_ref()).is_empty(),
+                    )
+                })
+                .collect()
+        });
+        let mut ordered = pick_newest_uids(&dated, dated.len());
+        let mut scan_truncated = false;
+        if plan.non_ascii.is_some() && ordered.len() > NON_ASCII_SCAN_CAP {
+            ordered.truncate(NON_ASCII_SCAN_CAP);
+            scan_truncated = true;
+        }
+        if let (Some(map), Some(wanted)) = (&has_attachment_by_uid, input.has_attachment) {
+            ordered.retain(|uid| map.get(uid) == Some(&wanted));
+        }
+        let mut more_remain = false;
+        let mut offset = 0;
+        while offset < ordered.len() {
+            let batch = &ordered[offset..(offset + batch_size).min(ordered.len())];
+            for message in mailbox.fetch(&uid_set(batch), fetch_query, true).await? {
+                let summary = to_summary(folder, &message, uid_validity.as_deref());
+                let parsed = if plan.include_snippet || plan.needs_body {
+                    message.source.as_deref().map(parse_source)
+                } else {
+                    None
+                };
+                let enriched = match (&parsed, plan.include_snippet) {
+                    (Some(parsed), true) => enrich_summary_from_parsed(summary, parsed, false),
+                    _ => summary,
+                };
+                self.cache_message(&enriched);
+                if matches_local_search_filters(&enriched, input)
+                    && plan.non_ascii.as_ref().is_none_or(|criteria| {
+                        matches_non_ascii_criteria(
+                            &enriched,
+                            criteria,
+                            parsed.as_ref().and_then(|p| p.text.as_deref()),
+                        )
+                    })
+                {
+                    hits.emails.push(enriched);
+                }
+            }
+            if hits.emails.len() >= limit {
+                more_remain = offset + batch_size < ordered.len() || scan_truncated;
+                break;
+            }
+            offset += batch_size;
+        }
+        hits.unexamined = more_remain || scan_truncated;
+        Ok(hits)
     }
 
     pub async fn count_messages(&self, input: &SearchEmailsInput) -> Result<CountResult> {

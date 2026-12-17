@@ -24,7 +24,7 @@ use pmb_index::{
 };
 use pmb_mail::MailError;
 use pmb_mail::simple_imap::pure::is_virtual_mail_view;
-use pmb_mail::simple_imap::{ImportInput, PrintFormat, TopSendersInput};
+use pmb_mail::simple_imap::{ImportInput, PrintFormat, TopSendersInput, is_all_folders_search};
 use serde_json::{Map, Value, json};
 
 use crate::actions::build_thread_brief;
@@ -402,13 +402,21 @@ async fn search_emails_inner(ctx: &ToolContext, args: &Args) -> ToolResult {
         limit: Some(limit as u32),
         include_snippet: Some(normalize_boolean(args.get("includeSnippet"), false)?),
     };
+    if let Some(answer) = search_emails_from_index(ctx, args, &input, account.as_ref()).await? {
+        return Ok(answer);
+    }
     let mut failed_accounts = Vec::new();
     let (mut output, emails, has_more) = if ctx.accounts.all().len() == 1 {
         let result = ctx.primary().imap.search_emails(&input).await?;
         // The service also knows when it cut its candidates short, which a full page alone does not show.
         let has_more = result.has_more || result.emails.len() as i64 == limit;
         let emails = email_values(&result.emails);
-        (object(to_value(&result)), emails, has_more)
+        let mut output = object(to_value(&result));
+        if result.all_folders {
+            output.remove("folders");
+            output.insert("folderCount".into(), json!(result.folders.len()));
+        }
+        (output, emails, has_more)
     } else {
         // Each account has one IMAP connection: searched one after another, ids tagged, newest first, limit re-applied.
         let primary_slug = ctx.primary().account.slug.clone();
@@ -456,7 +464,20 @@ async fn search_emails_inner(ctx: &ToolContext, args: &Args) -> ToolResult {
         }
         let has_more = merged.len() as i64 == limit || per_account.iter().any(|(_, r)| r.has_more);
         let mut output = Map::new();
-        output.insert("folders".into(), json!(folders));
+        if per_account.iter().all(|(_, r)| r.all_folders) {
+            let count: usize = per_account.iter().map(|(_, r)| r.folders.len()).sum();
+            output.insert("folderCount".into(), json!(count));
+        } else {
+            output.insert("folders".into(), json!(folders));
+        }
+        let not_searched: u64 = per_account
+            .iter()
+            .filter_map(|(_, r)| r.folders_not_searched)
+            .sum();
+        if not_searched > 0 {
+            output.insert("incomplete".into(), json!(true));
+            output.insert("foldersNotSearched".into(), json!(not_searched));
+        }
         output.insert("limit".into(), json!(limit));
         output.insert(
             "total".into(),
@@ -476,6 +497,7 @@ async fn search_emails_inner(ctx: &ToolContext, args: &Args) -> ToolResult {
     };
     let sources = sources_of(&emails);
     let returned = emails.len();
+    output.insert("source".into(), json!("live"));
     output.insert("emails".into(), json!(project(emails, args)));
     output.insert("returned".into(), json!(returned));
     output.insert("hasMore".into(), json!(has_more));
@@ -483,6 +505,124 @@ async fn search_emails_inner(ctx: &ToolContext, args: &Args) -> ToolResult {
         output.insert("failedAccounts".into(), Value::Array(failed_accounts));
     }
     Ok(create_text_result(&Value::Object(output), false, &sources))
+}
+
+/// Whether the index answers these filters with the meaning the live search gives them: every real folder, and no
+/// filter the index lacks (`to`: it also matches Cc/Bcc; Cc/Bcc, Message-ID, List-ID, size, thread) or reads otherwise
+/// (a query using its `from:`-style shortcuts, which IMAP takes as words).
+fn index_serves(input: &SearchEmailsInput) -> bool {
+    let set = |value: &Option<String>| value.as_deref().is_some_and(|v| !v.trim().is_empty());
+    let plain_words = input.query.as_deref().is_none_or(|query| {
+        parse_search_query(Some(query)).residual_terms.len() == query.split_whitespace().count()
+    });
+    is_all_folders_search(input)
+        && plain_words
+        && input.size_larger.is_none()
+        && input.size_smaller.is_none()
+        && ![
+            &input.to,
+            &input.cc,
+            &input.bcc,
+            &input.message_id,
+            &input.list_id,
+            &input.thread_id,
+        ]
+        .into_iter()
+        .any(set)
+}
+
+/// Whether the index has synced, to the end, every folder a live all-folders search would search: the background sync
+/// indexes only PROTONMAIL_AUTO_SYNC_FOLDER (INBOX and Sent by default), and mail filed elsewhere is not in it.
+async fn index_covers_every_folder(bundle: &Bundle) -> bool {
+    let Ok(folders) = bundle.imap.all_folders_search_scope().await else {
+        return false;
+    };
+    let Ok(synced) = on_index(&bundle.index, |index| index.get_sync_checkpoint_map()).await else {
+        return false;
+    };
+    folders.iter().all(|folder| {
+        synced
+            .get(folder)
+            .is_some_and(|checkpoint| checkpoint.incremental_resume_uid.is_none())
+    })
+}
+
+/// What the index matches a query against (messages_fts), unlike live IMAP TEXT, which reads the whole message.
+const INDEX_MATCHED_FIELDS: &str =
+    "subject, sender and recipients, preview, folder, labels, attachment names (not the full body)";
+
+/// search_emails over every folder, answered from the index when each searched account's background sync keeps it
+/// current, it holds mail and it covers every real folder (ADR-026): Bridge's search of a whole mailbox takes longer than a client waits. `None`:
+/// search live.
+async fn search_emails_from_index(
+    ctx: &ToolContext,
+    args: &Args,
+    input: &SearchEmailsInput,
+    account: Option<&Bundle>,
+) -> ToolResult<Option<Value>> {
+    if !index_serves(input) {
+        return Ok(None);
+    }
+    let targets = account
+        .cloned()
+        .map_or_else(|| ctx.accounts.all().to_vec(), |bundle| vec![bundle]);
+    for bundle in &targets {
+        let ready = bundle.background_sync.keeps_index_fresh()
+            && on_index(&bundle.index, |index| index.get_freshness())
+                .await
+                .is_ok_and(|f| f.stored_message_count > 0 && !f.is_stale);
+        if !ready || !index_covers_every_folder(bundle).await {
+            return Ok(None);
+        }
+    }
+    join_all(
+        targets
+            .iter()
+            .map(|bundle| refresh_index_for_search(bundle)),
+    )
+    .await;
+    let limit = input.limit.unwrap_or(50) as usize;
+    // The index ranks by relevance; the live search answers newest first. The most a live search may return is
+    // asked for, and the newest `limit` of it kept.
+    let wide = SearchEmailsInput {
+        limit: Some(250),
+        ..input.clone()
+    };
+    let found = search_once(ctx, account, &wide).await?;
+    let mut emails = found.emails;
+    sort_values_by_date(&mut emails, date_text);
+    emails.truncate(limit);
+    for email in &mut emails {
+        if let Value::Object(map) = email {
+            // As a live result: the body preview only when asked for, never the attachment text.
+            map.remove("attachmentText");
+            if input.include_snippet != Some(true) {
+                map.remove("preview");
+            }
+        }
+    }
+    let sources = sources_of(&emails);
+    let returned = emails.len();
+    let mut output = Map::new();
+    output.insert("source".into(), json!("index"));
+    output.insert("matched".into(), json!(INDEX_MATCHED_FIELDS));
+    if let Some(at) = found.last_sync_at {
+        output.insert("lastSyncAt".into(), json!(at));
+    }
+    output.insert("limit".into(), json!(limit));
+    output.insert("total".into(), json!(returned));
+    output.insert("totalMatched".into(), json!(found.total));
+    output.insert("emails".into(), json!(project(emails, args)));
+    output.insert("returned".into(), json!(returned));
+    output.insert("hasMore".into(), json!(found.total > returned));
+    if !found.warnings.is_empty() {
+        output.insert("warnings".into(), json!(dedup(found.warnings)));
+    }
+    Ok(Some(create_text_result(
+        &Value::Object(output),
+        false,
+        &sources,
+    )))
 }
 
 // ---- search_indexed_emails ----

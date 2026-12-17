@@ -44,6 +44,9 @@ pub const READ_CONN_WAIT_MS: u64 = 1_000;
 /// A read that finds a command another caller gave up on still unanswered waits this long for it, then drops that
 /// connection and opens a new one instead of inheriting the wait (up to the socket timeout).
 pub const READ_SETTLE_MS: u64 = 2_000;
+/// A search of every folder stops this long after it started and answers with what it found (`incomplete`): MCP
+/// clients give up on a call at 60 s, and Bridge's TEXT search of a large mailbox takes about that long.
+pub const SEARCH_ALL_FOLDERS_BUDGET_MS: u64 = 20_000;
 /// A read's FETCH that Bridge has not answered in this long is taken as hung: its connection is dropped and the read
 /// is tried once more on a fresh one (Bridge answers a message read in 1.5 s; the read's whole budget is 30 s).
 pub const READ_HANG_MS: u64 = 10_000;
