@@ -1,7 +1,6 @@
 //! `tools/results.ts`: the shape of what a tool answers with (`{content, structuredContent?, isError?}` as JSON), and
 //! the one function that builds it (text, structured content and links to the messages it names).
 
-use pmb_core::helpers::stringify_for_json;
 use serde::Serialize;
 use serde_json::{Map, Value, json};
 
@@ -35,13 +34,13 @@ pub fn normalize_structured_content(value: &Value) -> Option<Map<String, Value>>
     }
 }
 
-/// `createTextResult(value, isError, sources)`: the value as JSON text (a string as itself), structuredContent when
-/// it is an object, one resource link per source.
+/// `createTextResult(value, isError, sources)`: the value as compact JSON text (a string as itself), structuredContent
+/// when it is an object, one resource link per source.
 pub fn create_text_result(value: &impl Serialize, is_error: bool, sources: &[Source]) -> Value {
     let payload = serde_json::to_value(value).unwrap_or(Value::Null);
     let text = match &payload {
         Value::String(text) => text.clone(),
-        other => stringify_for_json(other),
+        other => serde_json::to_string(other).unwrap_or_default(),
     };
     let mut content = vec![json!({ "type": "text", "text": text })];
     content.extend(sources.iter().map(Source::link));
@@ -93,5 +92,14 @@ mod tests {
         assert_eq!(result["isError"], true);
         let array = text_result(&json!([1, 2]));
         assert!(array.get("structuredContent").is_none());
+    }
+
+    #[test]
+    fn the_text_is_compact_json() {
+        let result = text_result(&json!({ "emails": [{ "id": "a" }], "total": 1 }));
+        assert_eq!(
+            result["content"][0]["text"],
+            r#"{"emails":[{"id":"a"}],"total":1}"#
+        );
     }
 }

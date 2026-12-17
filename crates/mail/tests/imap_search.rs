@@ -659,3 +659,126 @@ async fn search_emails_does_not_count_a_cross_folder_copy_it_collapsed_so_has_mo
     assert_eq!(result.total_matched, 1);
     assert!(!result.has_more);
 }
+
+// ---- all-folders search: parallel lanes and a time budget (ADR-026) -----------------------------------------------
+
+fn subject_search(subject: &str) -> SearchEmailsInput {
+    SearchEmailsInput {
+        subject: Some(subject.into()),
+        ..SearchEmailsInput::default()
+    }
+}
+
+fn titled(uid: u32, subject: &str) -> FakeMessage {
+    with(
+        uid,
+        MessageOptions {
+            subject: Some(subject.into()),
+            ..MessageOptions::default()
+        },
+    )
+}
+
+#[tokio::test]
+async fn an_all_folders_search_that_outlasts_its_budget_answers_with_what_it_found_marked_incomplete()
+ {
+    let bridge = bridge_with(vec![
+        (
+            "INBOX".into(),
+            FakeFolder::new(1, vec![titled(1, "hit inbox")]).special("\\Inbox"),
+        ),
+        (
+            "Archive".into(),
+            FakeFolder::new(2, vec![titled(2, "hit archive")]).special("\\Archive"),
+        ),
+        (
+            "Slow".into(),
+            FakeFolder::new(3, vec![titled(3, "hit slow")]),
+        ),
+    ])
+    .await;
+    bridge.delay_next("EXAMINE \"Slow\"", 8_000);
+    let mut service = service(&bridge);
+    service.set_search_budget(std::time::Duration::from_millis(2_500));
+    let started = std::time::Instant::now();
+    let result = service.search_emails(&subject_search("hit")).await.unwrap();
+    assert!(
+        started.elapsed() < std::time::Duration::from_secs(5),
+        "{:?}",
+        started.elapsed()
+    );
+    let mut subjects: Vec<&str> = result.emails.iter().map(|e| e.subject.as_str()).collect();
+    subjects.sort_unstable();
+    assert_eq!(subjects, ["hit archive", "hit inbox"]);
+    assert!(result.incomplete);
+    assert_eq!(result.folders_not_searched, Some(1));
+    assert!(result.has_more);
+    assert!(result.all_folders);
+    assert_eq!(result.folders, ["INBOX", "Archive", "Slow"]);
+    let json = serde_json::to_value(&result).unwrap();
+    assert_eq!(json["foldersNotSearched"], 1);
+}
+
+#[tokio::test]
+async fn an_explicit_folder_search_is_not_cut_by_the_all_folders_budget() {
+    let bridge = bridge_with(vec![
+        (
+            "INBOX".into(),
+            FakeFolder::new(1, Vec::new()).special("\\Inbox"),
+        ),
+        (
+            "Slow".into(),
+            FakeFolder::new(3, vec![titled(3, "hit slow")]),
+        ),
+    ])
+    .await;
+    bridge.delay_next("EXAMINE \"Slow\"", 1_500);
+    let mut service = service(&bridge);
+    service.set_search_budget(std::time::Duration::from_millis(500));
+    let result = service
+        .search_emails(&SearchEmailsInput {
+            folder: Some("Slow".into()),
+            ..subject_search("hit")
+        })
+        .await
+        .unwrap();
+    assert_eq!(result.emails.len(), 1);
+    assert!(!result.incomplete && !result.all_folders);
+    let json = serde_json::to_value(&result).unwrap();
+    assert!(json.get("incomplete").is_none() && json.get("foldersNotSearched").is_none());
+}
+
+#[tokio::test]
+async fn concurrent_all_folders_searches_share_the_read_connections_instead_of_queueing_whole() {
+    let folders: Vec<(String, FakeFolder)> = (0..4u32)
+        .map(|i| {
+            let name = if i == 0 {
+                "INBOX".to_owned()
+            } else {
+                format!("F{i}")
+            };
+            (
+                name,
+                FakeFolder::new(i + 1, vec![titled(i + 1, &format!("hit {i}"))]),
+            )
+        })
+        .collect();
+    let bridge = bridge_with(folders).await;
+    // Every folder's SEARCH of both calls is slow: one after another they would take 8 x 800 ms.
+    for _ in 0..8 {
+        bridge.delay_next("UID SEARCH", 800);
+    }
+    let service = service(&bridge);
+    let input = subject_search("hit");
+    let started = std::time::Instant::now();
+    let (first, second) =
+        tokio::join!(service.search_emails(&input), service.search_emails(&input));
+    let took = started.elapsed();
+    for result in [first.unwrap(), second.unwrap()] {
+        assert_eq!(result.emails.len(), 4);
+        assert!(!result.incomplete);
+    }
+    assert!(took < std::time::Duration::from_millis(5_000), "{took:?}");
+    // The main connection and the label pool: no more.
+    assert!(bridge.logins() <= 4, "{}", bridge.logins());
+}

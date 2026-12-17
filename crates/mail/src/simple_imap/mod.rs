@@ -138,6 +138,8 @@ pub struct SimpleImapService {
     /// Wakes the background warm-up (a folder is not read whole).
     label_fill_wanted: Arc<Notify>,
     label_source: StdMutex<Option<Arc<dyn LabelSource>>>,
+    /// How long a search of every folder may run (`SEARCH_ALL_FOLDERS_BUDGET_MS`).
+    pub(crate) search_budget: Duration,
     /// A connection idle this long gets a NOOP, so Bridge keeps the warm session (`conn` is index 0, then the pool).
     keepalive: Duration,
     keepalive_started: Vec<AtomicBool>,
@@ -288,6 +290,7 @@ impl SimpleImapService {
             label_warmup_started: AtomicBool::new(false),
             label_fill_wanted: Arc::new(Notify::new()),
             label_source: StdMutex::new(None),
+            search_budget: Duration::from_millis(SEARCH_ALL_FOLDERS_BUDGET_MS),
             keepalive: Duration::from_millis(KEEPALIVE_MS),
             keepalive_started: (0..=labels::LABEL_POOL_SIZE + 1)
                 .map(|_| AtomicBool::new(false))
@@ -367,6 +370,12 @@ impl SimpleImapService {
     #[cfg(feature = "testing")]
     pub fn set_keepalive(&mut self, every: Duration) {
         self.keepalive = every;
+    }
+
+    /// Testing: how long a search of every folder may run.
+    #[cfg(feature = "testing")]
+    pub fn set_search_budget(&mut self, budget: Duration) {
+        self.search_budget = budget;
     }
 
     async fn ensure_connected(&self, guard: &mut Option<Conn>) -> Result<()> {
