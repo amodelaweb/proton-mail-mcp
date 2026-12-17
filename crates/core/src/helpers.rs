@@ -1753,17 +1753,42 @@ fn trim_attachments_and_heavy_fields(item: Value) -> Value {
     record.shift_remove("attachmentText");
     record.shift_remove("references");
     if has_attachments && let Some(Value::Array(attachments)) = record.get_mut("attachments") {
+        let before = attachments.len();
+        attachments.retain(|attachment| !is_inline_part(attachment));
+        let inline = before - attachments.len();
         for attachment in attachments.iter_mut() {
             let mut kept = Map::new();
-            for key in ["id", "filename", "contentType", "size", "disposition"] {
-                if let Some(value) = attachment.get(key) {
-                    kept.insert(key.to_owned(), value.clone());
+            // Only a parsed id (it has a checksum) is one get_attachment_content resolves; a BODYSTRUCTURE part number
+            // is not, and the filename works there too.
+            let keys: &[&str] = if attachment.get("checksum").is_some() {
+                &["id", "filename", "contentType", "size"]
+            } else {
+                &["filename", "contentType", "size"]
+            };
+            for key in keys {
+                if let Some(value) = attachment.get(*key) {
+                    kept.insert((*key).to_owned(), value.clone());
                 }
             }
             *attachment = Value::Object(kept);
         }
+        if inline > 0 {
+            record.insert("inlineParts".into(), Value::from(inline));
+        }
     }
     Value::Object(record)
+}
+
+/// A part the body shows rather than a file: an image (or a nameless part) shown inline or referenced by Content-ID.
+/// A named document sent inline (Apple Mail sends PDFs that way) is still a file.
+fn is_inline_part(attachment: &Value) -> bool {
+    let text = |key: &str| attachment.get(key).and_then(Value::as_str).unwrap_or("");
+    let disposition = text("disposition").to_lowercase();
+    let shown = attachment.get("isInline") == Some(&Value::Bool(true))
+        || disposition == "inline"
+        || (!text("cid").is_empty() && disposition != "attachment");
+    shown
+        && (text("contentType").to_lowercase().starts_with("image/") || text("filename").is_empty())
 }
 
 /// Each item trimmed for listing and, when `fields` is non-empty, cut to those fields plus `id`.
