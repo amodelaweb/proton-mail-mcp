@@ -1,5 +1,15 @@
 # Changelog
 
+## [1.3.6](https://github.com/amodelaweb/proton-mail-mcp/compare/v1.3.5...v1.3.6) (2026-12-17)
+
+
+### 📚 Documentation
+
+* add two emoji to the README ([#41](https://github.com/amodelaweb/proton-mail-mcp/issues/41)) ([74db3ac](https://github.com/amodelaweb/proton-mail-mcp/commit/74db3ac402f79ce4d6008b435e53ea0d923b7515))
+* make the CLI reference friendlier ([#43](https://github.com/amodelaweb/proton-mail-mcp/issues/43)) ([27babbb](https://github.com/amodelaweb/proton-mail-mcp/commit/27babbb43df3892617f4b1bfe76f73a7855b052c))
+* make the README friendlier to new users ([#39](https://github.com/amodelaweb/proton-mail-mcp/issues/39)) ([f03e68a](https://github.com/amodelaweb/proton-mail-mcp/commit/f03e68a1679b21cb5575b52ccde37900f190737f))
+* make the user guides friendlier ([#42](https://github.com/amodelaweb/proton-mail-mcp/issues/42)) ([2334075](https://github.com/amodelaweb/proton-mail-mcp/commit/233407561d4ef0ac7b60356bc8546a34bc7b0ec3))
+
 ## [1.3.5](https://github.com/amodelaweb/proton-mail-mcp/compare/v1.3.4...v1.3.5) (2026-12-17)
 
 
