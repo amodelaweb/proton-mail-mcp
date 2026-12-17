@@ -2112,7 +2112,7 @@ checksum = "f6b464fbc74e149a392436b17d523f769e057cb6877f6a5c4618bc6f11800548"
 
 [[package]]
 name = "pmb-core"
-version = "1.3.2"
+version = "1.3.3"
 dependencies = [
  "ammonia",
  "base64 0.23.1",
@@ -2145,7 +2145,7 @@ dependencies = [
 
 [[package]]
 name = "pmb-extract"
-version = "1.3.2"
+version = "1.3.3"
 dependencies = [
  "base64 0.23.1",
  "cpu-time",
@@ -2167,7 +2167,7 @@ dependencies = [
 
 [[package]]
 name = "pmb-index"
-version = "1.3.2"
+version = "1.3.3"
 dependencies = [
  "indexmap",
  "pmb-core",
@@ -2181,7 +2181,7 @@ dependencies = [
 
 [[package]]
 name = "pmb-mail"
-version = "1.3.2"
+version = "1.3.3"
 dependencies = [
  "ammonia",
  "async-imap",
@@ -2216,7 +2216,7 @@ dependencies = [
 
 [[package]]
 name = "pmb-services"
-version = "1.3.2"
+version = "1.3.3"
 dependencies = [
  "chrono",
  "chrono-tz",
@@ -2240,7 +2240,7 @@ dependencies = [
 
 [[package]]
 name = "pmb-tools"
-version = "1.3.2"
+version = "1.3.3"
 dependencies = [
  "base64 0.23.1",
  "chrono",
@@ -2348,7 +2348,7 @@ dependencies = [
 
 [[package]]
 name = "proton-mail-mcp"
-version = "1.3.2"
+version = "1.3.3"
 dependencies = [
  "anyhow",
  "base64 0.23.1",
