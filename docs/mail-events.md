@@ -1,9 +1,9 @@
 # Mail events (MCP Events extension)
 
-The server implements the MCP [Events extension](https://modelcontextprotocol.io/extensions/events/overview)
-(`io.modelcontextprotocol/events`, beta). A client subscribes to new mail that matches a search and receives one event
-per message, without the model asking. Clients without the extension use the [mail watch tools](mail-watches.md),
-which run on the same matcher.
+Subscribe to new mail that matches a search and get one event per message, without the model asking. The server
+implements the MCP [Events extension](https://modelcontextprotocol.io/extensions/events/overview)
+(`io.modelcontextprotocol/events`, beta) for this. Clients without the extension use the
+[mail watch tools](mail-watches.md), which run on the same matcher.
 
 - **Advertised** in `capabilities.extensions` of the `initialize` result (and of `server/discover` on `2026-07-28`):
   `"io.modelcontextprotocol/events": {}`. No `listChanged`: the event types never change at runtime.
@@ -393,8 +393,8 @@ which run on the same matcher.
 
 `eventId` is the message id the mail tools take (`<slug>::` prefixed for non-primary accounts), so the same message
 has the same `eventId` in poll and push. `timestamp` and `receivedAt` are the arrival time (IMAP INTERNALDATE).
-`email.verification_received` only fires for a matching message that has a code or an action link; other matches
-move the cursor past them silently.
+`email.verification_received` fires only for a matching message that has a code or an action link. Other matches
+move the cursor past them without an event.
 
 ## Poll
 
@@ -474,5 +474,5 @@ keeps no state per poll: the cursor encodes the arrival time and the ids already
 
 ## Clients
 
-Clients pick a delivery mode from the event type. The model only sees events the client hands it, and acting on one
-goes through the normal tool calls and safety mode: receiving an event authorizes nothing.
+Clients pick a delivery mode from the event type. The model sees only the events the client hands it. Acting on one
+goes through the normal tool calls and safety mode, so receiving an event authorizes nothing.
