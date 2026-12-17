@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.3.3](https://github.com/amodelaweb/proton-mail-mcp/compare/v1.3.2...v1.3.3) (2026-12-17)
+
+
+### ⚡ Performance
+
+* bound all-folder searches, compact output ([#33](https://github.com/amodelaweb/proton-mail-mcp/issues/33)) ([68e7504](https://github.com/amodelaweb/proton-mail-mcp/commit/68e7504ea9c8c12df9e2168d1f5513f4cf32d5e4))
+
 ## [1.3.2](https://github.com/amodelaweb/proton-mail-mcp/compare/v1.3.1...v1.3.2) (2026-12-16)
 
 
