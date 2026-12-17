@@ -1174,7 +1174,7 @@ fn listing_trims_attachment_metadata_text_and_references() {
     );
     assert_eq!(
         result["attachments"][0],
-        json!({"id": "att-1", "filename": "invoice.pdf", "contentType": "application/pdf", "size": 199942, "disposition": "attachment"})
+        json!({"id": "att-1", "filename": "invoice.pdf", "contentType": "application/pdf", "size": 199942})
     );
     let plain = json!({"id": "e1", "subject": "No attachments"});
     assert_eq!(trim_attachments_for_listing(plain.clone()), plain);
@@ -1185,6 +1185,44 @@ fn listing_trims_attachment_metadata_text_and_references() {
     assert_eq!(result["subject"], "Meeting invite");
     let result = trim_attachments_for_listing(json!({"id": "e1", "references": ["<a@x>"]}));
     assert!(result.get("references").is_none());
+}
+
+#[test]
+fn listing_leaves_out_inline_images_counts_them_and_keeps_only_resolvable_ids() {
+    let logo = json!({"id": "3", "contentType": "image/png", "size": 4000, "disposition": "inline",
+        "part": "3", "cid": "logo@x", "isInline": true, "kind": "image"});
+    let pixel =
+        json!({"id": "4", "contentType": "image/gif", "size": 43, "part": "4", "cid": "px@x"});
+    let nameless =
+        json!({"id": "5", "contentType": "application/octet-stream", "disposition": "inline"});
+    let inline_pdf = json!({"id": "6", "filename": "invoice.pdf", "contentType": "application/pdf",
+        "size": 9000, "disposition": "inline", "part": "6"});
+    let attached_photo = json!({"id": "c0ffee", "checksum": "c0ffee", "filename": "photo.jpg",
+        "contentType": "image/jpeg", "size": 120000, "disposition": "attachment", "cid": "p@x"});
+    let result = trim_attachments_for_listing(json!({"id": "e1", "hasAttachments": true,
+        "attachments": [logo, pixel, nameless, inline_pdf, attached_photo]}));
+    assert_eq!(
+        result["attachments"],
+        json!([
+            {"filename": "invoice.pdf", "contentType": "application/pdf", "size": 9000},
+            {"id": "c0ffee", "filename": "photo.jpg", "contentType": "image/jpeg", "size": 120000}
+        ])
+    );
+    assert_eq!(result["inlineParts"], 3);
+    assert_eq!(result["hasAttachments"], true);
+
+    // Only inline images: no attachments listed (the empty list is compacted away), the count says why.
+    let only_inline = project_fields(
+        vec![json!({"id": "e2", "hasAttachments": true, "attachments": [
+            {"id": "2", "contentType": "image/png", "disposition": "inline", "cid": "a@x"}]})],
+        None,
+    );
+    assert!(
+        only_inline[0].get("attachments").is_none(),
+        "{}",
+        only_inline[0]
+    );
+    assert_eq!(only_inline[0]["inlineParts"], 1);
 }
 
 // ---- newest-email.test.mjs ----

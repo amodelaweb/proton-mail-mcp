@@ -1004,3 +1004,67 @@ async fn with_every_folder_synced_an_all_folders_search_answers_from_the_index()
     assert_eq!(answer["source"], "index", "{answer}");
     assert_eq!(subjects(&answer), ["Booking receipt", "Booking reminder"]);
 }
+
+/// Marketing mail: an HTML body with six inline images (Content-ID, disposition inline) and, on every fifth message,
+/// one real PDF attachment.
+fn marketing(uid: u32) -> FakeMessage {
+    let mut parts = vec![
+        "--rel\r\nContent-Type: text/html; charset=utf-8\r\n\r\n<p>Deals</p><img src=\"cid:img1@shop\">\r\n".to_owned(),
+    ];
+    for i in 1..=6 {
+        parts.push(format!(
+            "--rel\r\nContent-Type: image/png; name=\"banner-{i}.png\"\r\nContent-Disposition: inline; filename=\"banner-{i}.png\"\r\nContent-ID: <img{i}@shop>\r\nContent-Transfer-Encoding: base64\r\n\r\niVBORw0KGgo=\r\n"
+        ));
+    }
+    if uid.is_multiple_of(5) {
+        parts.push("--rel\r\nContent-Type: application/pdf; name=\"invoice.pdf\"\r\nContent-Disposition: attachment; filename=\"invoice.pdf\"\r\nContent-Transfer-Encoding: base64\r\n\r\nJVBERi0xLjQK\r\n".to_owned());
+    }
+    let source = format!(
+        "From: Shop <news@shop.example>\r\nTo: owner@example.com\r\nSubject: Weekly deals {uid}\r\nMessage-ID: <deal{uid}@shop.example>\r\nDate: Tue, 24 Mar 2026 10:{uid:02}:00 +0000\r\nMIME-Version: 1.0\r\nContent-Type: multipart/related; boundary=\"rel\"\r\n\r\n{}--rel--\r\n",
+        parts.concat()
+    );
+    pmb_mail::testing::fake_bridge::message_from_source(
+        uid,
+        source.as_bytes(),
+        Vec::new(),
+        Utc.with_ymd_and_hms(2026, 3, 24, 10, uid, 0).unwrap(),
+    )
+}
+
+/// A 20-hit search over marketing mail lists only the real attachments: the inline images are counted, not listed.
+#[tokio::test]
+async fn a_search_over_marketing_mail_lists_only_real_attachments() {
+    let rig = Rig::start(vec![(
+        "owner@example.com",
+        inbox((1..=20).map(marketing).collect()),
+    )])
+    .await;
+    let answer = rig
+        .call("search_emails", json!({ "subject": "deals", "limit": 20 }))
+        .await;
+    let structured = serde_json::to_string(&answer.raw["structuredContent"]).unwrap();
+    println!(
+        "marketing search: text {} bytes, structuredContent {} bytes",
+        answer.text.len(),
+        structured.len()
+    );
+    // 18,697 bytes of text before inline parts were left out.
+    assert!(answer.text.len() < 9_000, "{}", answer.text.len());
+    let found = answer.json.unwrap();
+    assert_eq!(found["returned"], 20);
+    for email in found["emails"].as_array().unwrap() {
+        assert_eq!(email["hasAttachments"], true);
+        assert_eq!(email["inlineParts"], 6, "{email}");
+        let uid = email["uid"].as_u64().unwrap();
+        if uid.is_multiple_of(5) {
+            assert_eq!(
+                email["attachments"],
+                // BODYSTRUCTURE's size: the encoded octets.
+                json!([{ "filename": "invoice.pdf", "contentType": "application/pdf", "size": 12 }]),
+                "{email}"
+            );
+        } else {
+            assert!(email.get("attachments").is_none(), "{email}");
+        }
+    }
+}
