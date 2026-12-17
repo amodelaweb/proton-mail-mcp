@@ -1,8 +1,19 @@
 # CLI reference
 
-Generated from the binary's own help by `python3 packaging/pack.py cli-docs`; do not edit by hand.
-CI runs `python3 packaging/pack.py cli-docs --check`, which fails when this file and the binary disagree.
-See the [README](../README.md) for install and configuration.
+The same `proton-mail-mcp` program that runs the MCP server is also a command-line tool. Use it to check, search,
+file and send your Proton Mail from a terminal or a script:
+
+```bash
+proton-mail-mcp digest                            # inbox digest and top actionable threads
+proton-mail-mcp brief --sync                      # what changed since the last brief
+proton-mail-mcp attachments INBOX::25642 --json   # one message's attachments, as JSON
+```
+
+Each section below is one command's own `--help` output. Install and configuration are in the
+[README](../README.md).
+
+This page is generated from the binary's help by `python3 packaging/pack.py cli-docs`, so don't edit it by
+hand. CI runs `python3 packaging/pack.py cli-docs --check`, which fails when this file and the binary disagree.
 
 ## `proton-mail-mcp --help`
 

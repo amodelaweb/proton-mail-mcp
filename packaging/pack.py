@@ -286,9 +286,17 @@ def render_cli_docs(binary: str) -> str:
     top = help_text(binary, "--help")
     parts = [
         "# CLI reference\n",
-        "Generated from the binary's own help by `python3 packaging/pack.py cli-docs`; do not edit by hand.",
-        "CI runs `python3 packaging/pack.py cli-docs --check`, which fails when this file and the binary disagree.",
-        "See the [README](../README.md) for install and configuration.\n",
+        f"The same `{NAME}` program that runs the MCP server is also a command-line tool. Use it to check, search,",
+        "file and send your Proton Mail from a terminal or a script:\n",
+        "```bash",
+        f"{NAME} digest                            # inbox digest and top actionable threads",
+        f"{NAME} brief --sync                      # what changed since the last brief",
+        f"{NAME} attachments INBOX::25642 --json   # one message's attachments, as JSON",
+        "```\n",
+        "Each section below is one command's own `--help` output. Install and configuration are in the",
+        "[README](../README.md).\n",
+        "This page is generated from the binary's help by `python3 packaging/pack.py cli-docs`, so don't edit it by",
+        "hand. CI runs `python3 packaging/pack.py cli-docs --check`, which fails when this file and the binary disagree.\n",
         f"## `{NAME} --help`\n",
         "```text\n" + top + "```\n",
     ]
