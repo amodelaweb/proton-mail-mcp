@@ -1,12 +1,12 @@
 # Proton Mail MCP
 
-Your Proton Mail, inside Claude.
+Your Proton Mail, inside Claude. ✉️
 
 Ask Claude what came in overnight, which threads still wait on you, or what that PDF invoice says. Have it file the newsletters and draft the reply you keep putting off. You choose how far it goes, from read-only up to the whole mailbox.
 
 It runs on your own computer, next to Proton Mail Bridge, as one program with nothing else to install. The same program is a command-line tool for your scripts.
 
-> **Before you start:** mail that Claude reads is sent to the AI provider, like anything else you paste into a chat. An
+> ⚠️ **Before you start:** mail that Claude reads is sent to the AI provider, like anything else you paste into a chat. An
 > email can also carry instructions meant to trick the AI. Start in `drafts` or `read-only` mode (see [Safety](#safety)).
 
 ## Install in three steps
