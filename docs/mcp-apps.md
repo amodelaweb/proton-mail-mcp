@@ -39,7 +39,7 @@ Claude calls one of two tools (`get_email_excerpt`, below, reads a passage you c
 | `show_mailbox` | A list | Without filters, the newest mail of a folder (`INBOX` by default), read from Bridge. With any of `query`, `from`, `to`, `subject`, `label`, `senderDomain`, `isRead`, `isStarred`, `hasAttachment`, `dateFrom` or `dateTo`, a search of the local index, like `search_indexed_emails`. Up to 100 messages; "Load more" pages. With `watchId`, the matches of a [mail watch](mail-watches.md): its filters over mail that arrived after it was created. |
 | `show_email` | One message | What `get_email_by_id` returns. The model reads the body capped at 20,000 characters (`maxBodyLength`); the viewer shows all of it. |
 
-Claude picks: `show_*` only when you want to see mail. To answer, summarize or act on mail it reads with
+Claude uses `show_*` only when you want to see mail. To answer, summarize or act on mail, it reads with
 `get_email_by_id`, `get_emails` or a search, which never render. A shown result stays under 100,000 characters
 (Claude does not render one over about 150,000): the model's copy of a long body is cut, and a long list keeps
 its last rows for "Load more".
@@ -80,7 +80,7 @@ The reference is a line such as ``Email: `INBOX::1::7::dbc27562` (read it with g
 messages selected in the list, **Ask Claude** offers Summarize, Action items, File it and Is this phishing?, worded
 for "these emails".
 
-**Comments.** For your own instruction instead of a fixed one:
+To give your own instruction instead of a fixed one, use a comment:
 
 - **Comment…** asks about the whole email.
 - **Comment on text** shows the message as plain text. Select a passage, click **Comment**, and type what you want,
@@ -89,7 +89,7 @@ for "these emails".
 - **Ask Claude** on an attachment, or on an image under "Images in the message", references that attachment or
   image. Claude reads it with `get_attachment_text`, or with `get_attachment_content` for an image.
 
-**Context.** When you open a message, or select messages in the list, the app tells Claude which ones
+When you open a message, or select messages in the list, the app tells Claude which ones
 (`ui/update-model-context`). A follow-up typed in the chat, such as "reply politely", then applies to them.
 
 Opening a message changes nothing: **Mark read** is a button, so it goes through the same approvals as any change.
@@ -98,7 +98,9 @@ Opening a message changes nothing: **Mark read** is a button, so it goes through
 
 The viewer renders HTML that a stranger wrote, so every layer assumes the message is hostile.
 
-**The message cannot run or submit anything.** The server sanitizes the HTML with `ammonia`
+### The message cannot run or submit anything
+
+The server sanitizes the HTML with `ammonia`
 (`crates/core/src/mail_view.rs`) before the app ever sees it:
 
 - Scripts, event handlers, forms, inputs, frames, objects, SVG, `<style>`, `<meta>` and `<base>` are removed.
@@ -107,19 +109,25 @@ The viewer renders HTML that a stranger wrote, so every layer assumes the messag
   app's controls.
 - Markup nested more than 1,000 deep, or more than 2 MB of HTML, is shown as its plain text.
 
-**It runs in a frame inside Claude's frame.** The app shows the body in a nested `<iframe sandbox srcdoc>`:
+### The message runs in a frame inside Claude's frame
+
+The app shows the body in a nested `<iframe sandbox srcdoc>`:
 
 - The frame has no `allow-scripts`, `allow-same-origin`, `allow-popups` or `allow-forms`.
 - The document carries its own CSP: `default-src 'none'; img-src data:; style-src 'unsafe-inline'; form-action
   'none'; base-uri 'none'; frame-src 'none'; object-src 'none'`.
 - Claude's own frame adds its CSP on top. The app declares no origin, so it has no network access at all.
 
-**Links never navigate from inside the message.** Each link in the body points nowhere, and its text gets a
+### Links never navigate from inside the message
+
+Each link in the body points nowhere, and its text gets a
 reference number, as in "Pay invoice [1]". The list under the message gives every target in full. Clicking one
 shows the whole address and its host, and opens it only after you confirm. The link then goes through the host
 (`ui/open-link`).
 
-**Remote images are blocked by default.** They are tracking pixels as often as pictures. The body shows a blank
+### Remote images are blocked by default
+
+They are tracking pixels as often as pictures. The body shows a blank
 of the same size, and a notice names the hosts.
 
 - **Load images** asks the server, not your browser, to fetch them.
@@ -130,10 +138,14 @@ of the same size, and a notice names the hosts.
   their first bytes, are kept.
 - Loading images still tells their senders the message was opened. That is why it waits for your click.
 
-**Embedded images stay inside the message.** Images the message carries itself (`cid:` parts) arrive as `data:`
+### Embedded images stay inside the message
+
+Images the message carries itself (`cid:` parts) arrive as `data:`
 URLs, at most 3 MB each and 8 MB per message. Images past those limits are blanked.
 
-**The app holds no credentials and has no shortcuts.** Every action is a `tools/call` of the server's existing
+### The app holds no credentials and has no shortcuts
+
+Every action is a `tools/call` of the server's existing
 tools, sent through Claude (`archive_email`, `move_email`, `update_message_labels`, `mark_email_read`, `star_email`,
 `trash_email`, `create_reply_draft`, `create_forward_draft`, `reply_to_email`, `reply_all_email`, `forward_email`,
 `get_attachment_text`, `save_attachment`). One call per message, so:
@@ -145,7 +157,9 @@ tools, sent through Claude (`archive_email`, `move_email`, `update_message_label
 - Trash and Send ask in the app first. When the server answers that it needs an explicit confirmation, the app
   shows the server's message and resends with `confirmed: true` only after you click Confirm.
 
-**Messages to Claude carry no mail text.** A message posted with `ui/message` speaks with your authority. If a
+### Messages to Claude carry no mail text
+
+A message posted with `ui/message` speaks with your authority. If a
 subject, a sender's name, a passage or an image's alt text went into it, a sender could write your next request.
 So the app never builds that text itself:
 
@@ -161,7 +175,9 @@ So the app never builds that text itself:
 - A test fills every field of a message with injection payloads (sender name, subject, body, attachment name, alt
   text) and checks that none of it reaches any prepared message.
 
-**What the model sees is unchanged.** `show_email` gives the model the same text as `get_email_by_id`, marked as
+### What the model sees is unchanged
+
+`show_email` gives the model the same text as `get_email_by_id`, marked as
 untrusted mail text like every other read (ADR-020). The app's own data (`structuredContent` with
 `"view": "mail-app"`, and the app-only tool `get_email_view`) goes to the app, not into the conversation. The app
 strips the untrusted-text markers before it displays text, so you read the message as it was sent.

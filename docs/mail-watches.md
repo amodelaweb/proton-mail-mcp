@@ -1,8 +1,9 @@
 # Mail watches
 
-A mail watch is a saved search that new mail is checked against: "tell me when an email from my boss arrives", "when
-the insurer writes about my claim", "when the sign-in code comes". It uses the filters of `search_mail`: sender,
-recipient, sender domain, subject, body words, folder or label, attachments, link roles and hosts, entities, headers.
+A mail watch lets Claude tell you when a particular email arrives: "tell me when an email from my boss arrives", "when
+the insurer writes about my claim", "when the sign-in code comes". It is a saved search that new mail is checked
+against, with the filters of `search_mail`: sender, recipient, sender domain, subject, body words, folder or label,
+attachments, link roles and hosts, entities, headers.
 
 Clients that support the MCP Events extension subscribe to the same searches as `email.received` and
 `email.verification_received` events, without saving a watch: see [mail-events.md](mail-events.md).
@@ -77,12 +78,13 @@ about a second (a few seconds when another server process on the same data direc
 the resource or calls `get_events`. Only sessions that subscribed are told; each stdio process and each HTTP session
 has its own subscription. Every session of a server sees the watches of the accounts that server serves.
 
-**Chat clients** (Claude Desktop, claude.ai) do not act on resource notifications by themselves. There, ask Claude to
-create the watch and later to check it (`list_mail_watches`), or to wait with `wait_for_mail_match`.
+What to do depends on the client:
 
-**Autonomous agents** either subscribe to `protonmail://events` and read `get_events` when told, or call
-`wait_for_mail_match` in a loop: it returns `matched: false` on timeout, and calling again with the same `since` misses
-nothing.
+- **Chat clients** (Claude Desktop, claude.ai) do not act on resource notifications by themselves. There, ask Claude
+  to create the watch and later to check it (`list_mail_watches`), or to wait with `wait_for_mail_match`.
+- **Autonomous agents** either subscribe to `protonmail://events` and read `get_events` when told, or call
+  `wait_for_mail_match` in a loop. It returns `matched: false` on timeout, and calling again with the same `since`
+  misses nothing.
 
 ## Limits
 

@@ -1,8 +1,8 @@
 # Remote MCP over HTTPS with OAuth
 
-`proton-mail-mcp mcp --http` serves the same MCP server over HTTP, so remote clients (claude.ai, Claude mobile,
-Claude Code on another machine) can use it. Every request needs an OAuth access token from **your** identity
-provider (IdP), and the token's scopes decide what that request may do.
+Use your mailbox from claude.ai, Claude mobile or Claude Code on another machine. `proton-mail-mcp mcp --http` serves
+the same MCP server over HTTP for these remote clients. Every request needs an OAuth access token from your own
+identity provider (IdP), and the token's scopes decide what that request may do.
 
 You bring the IdP and an HTTPS reverse proxy. This repository ships no deployment; any OpenID Connect provider that
 issues signed JWT access tokens works. Authentik is shown as an example.
@@ -48,7 +48,7 @@ the internet on port 443. If you restrict access by IP, allow
 
 Claude configures a connector from the URL alone only when the authorization server lets it register itself
 (RFC 7591 dynamic client registration). Many IdPs do not allow that without credentials (Authentik needs an
-authenticated request), so users have to type a client ID. To avoid it, create a **public** client in the IdP (PKCE,
+authenticated request), so users have to type a client ID. To avoid it, create a public client in the IdP (PKCE,
 no secret, strict redirect URIs) and set:
 
 ```sh
@@ -105,9 +105,9 @@ checks its own redirect URI list; registration grants nothing. Proxy these two p
 The issuer, JWKS and public URL must be `https` (plain `http` only on loopback). All other `PROTONMAIL_*` settings
 work as with stdio.
 
-**No OAuth, for local testing only:** on a loopback address with `PROTONMAIL_HTTP_INSECURE_NO_AUTH=true` the server
-accepts every request without a token. Every program on the machine can then use your mailbox. Never put that behind
-a proxy.
+> ⚠️ **No OAuth, for local testing only:** on a loopback address with `PROTONMAIL_HTTP_INSECURE_NO_AUTH=true` the
+> server accepts every request without a token. Every program on the machine can then use your mailbox. Never put that
+> behind a proxy.
 
 ## Example: Authentik
 
@@ -146,8 +146,8 @@ From Authentik's documentation, not yet tried on a live instance. Replace the ho
    Authentik puts the client ID in `aud`, hence `PROTONMAIL_OAUTH_AUDIENCE` and a provider used only by this server
    (any token for that client would be accepted).
 
-**Groups in Authentik:** Claude only asks for the mail scopes, so return groups from the mail mappings
-(`return {"groups": [g.name for g in request.user.ak_groups.all()]}`) and turn on *Include claims in id_token* on
+To use groups in Authentik, return them from the mail mappings, because Claude only asks for the mail scopes
+(`return {"groups": [g.name for g in request.user.ak_groups.all()]}`). Then turn on *Include claims in id_token* on
 the provider.
 
 Register Claude by hand as above, or use [URL-only setup](#url-only-setup): Authentik's dynamic client registration
