@@ -194,6 +194,34 @@ async fn background_sync_passes_the_full_folder_list_to_indexing_but_only_the_fi
 }
 
 #[tokio::test]
+async fn every_real_folder_is_passed_to_indexing_as_star_and_idle_watches_inbox() {
+    let dir = tempfile::tempdir().unwrap();
+    let mailbox = StubMailbox::new(ok_collect(), quiet_idle());
+    let mut config = sync_config(dir.path());
+    config.runtime.auto_sync_folder = Some("*".into());
+    config.runtime.idle_watch_enabled = true;
+    let service =
+        BackgroundSyncService::new(&config, mailbox.clone(), Arc::new(StubIndex::default()));
+    service.start();
+    service.run_now("unit-test").await;
+    // Resolved by the mailbox at each sync, so a folder created since is picked up.
+    assert_eq!(
+        *mailbox.collect_calls.lock().unwrap(),
+        [Some("*".to_owned())]
+    );
+    wait_until(|| !mailbox.idle_calls.lock().unwrap().is_empty()).await;
+    assert!(
+        mailbox
+            .idle_calls
+            .lock()
+            .unwrap()
+            .iter()
+            .all(|f| f == "INBOX")
+    );
+    service.stop();
+}
+
+#[tokio::test]
 async fn a_later_successful_sync_clears_the_error_fields_left_by_an_earlier_failed_attempt() {
     let dir = tempfile::tempdir().unwrap();
     let fail = Arc::new(Mutex::new(true));

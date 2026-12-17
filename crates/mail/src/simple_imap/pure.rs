@@ -45,6 +45,9 @@ pub const READ_CONN_WAIT_MS: u64 = 1_000;
 /// connection and opens a new one instead of inheriting the wait (up to the socket timeout).
 pub const READ_SETTLE_MS: u64 = 2_000;
 /// A search of every folder stops this long after it started and answers with what it found (`incomplete`): MCP
+/// PROTONMAIL_AUTO_SYNC_FOLDER (or a sync's `folder`) naming every real folder: the list a search without folder
+/// covers, resolved at each sync so a new folder is picked up.
+pub const ALL_REAL_FOLDERS: &str = "*";
 /// clients give up on a call at 60 s, and Bridge's TEXT search of a large mailbox takes about that long.
 pub const SEARCH_ALL_FOLDERS_BUDGET_MS: u64 = 20_000;
 /// A read's FETCH that Bridge has not answered in this long is taken as hung: its connection is dropped and the read

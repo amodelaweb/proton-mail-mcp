@@ -535,3 +535,66 @@ async fn imapflow_sends_the_days_asked_for_without_adding_one_and_search_and_cou
     uids.sort_unstable();
     assert_eq!(uids, expected);
 }
+
+// ---- PROTONMAIL_AUTO_SYNC_FOLDER=*: every real folder, resolved at each sync ----------------------------------------
+
+#[tokio::test]
+async fn star_syncs_every_real_folder_not_the_views_and_picks_up_a_folder_created_since() {
+    let bridge = bridge_with(vec![
+        (
+            "INBOX".into(),
+            FakeFolder::new(1, vec![message(1)]).special("\\Inbox"),
+        ),
+        (
+            "Sent".into(),
+            FakeFolder::new(2, Vec::new()).special("\\Sent"),
+        ),
+        ("All Mail".into(), FakeFolder::new(3, vec![message(1)])),
+        ("Labels/x".into(), FakeFolder::new(4, Vec::new())),
+        (
+            "Folders/Travel".into(),
+            FakeFolder::new(5, vec![message(2)]),
+        ),
+    ])
+    .await;
+    let service = service_with(
+        &bridge,
+        ProtonRuntimeConfig {
+            auto_sync_folder: Some("*".into()),
+            ..runtime()
+        },
+        &fresh_data_dir(),
+    );
+    let star = || SyncEmailsInput {
+        folder: Some("*".into()),
+        ..SyncEmailsInput::default()
+    };
+    let mut synced = folders_of(
+        &service
+            .collect_emails_for_index(star())
+            .await
+            .unwrap()
+            .folder_stats,
+    );
+    synced.sort();
+    assert_eq!(synced, ["Folders/Travel", "INBOX", "Sent"]);
+    let mut listed = service.get_sync_folder_list().await;
+    listed.sort();
+    assert_eq!(listed, synced);
+
+    service.create_folder("Folders/New").await.unwrap();
+    let synced = folders_of(
+        &service
+            .collect_emails_for_index(star())
+            .await
+            .unwrap()
+            .folder_stats,
+    );
+    assert!(synced.contains(&"Folders/New".to_owned()), "{synced:?}");
+    assert!(
+        service
+            .get_sync_folder_list()
+            .await
+            .contains(&"Folders/New".to_owned())
+    );
+}

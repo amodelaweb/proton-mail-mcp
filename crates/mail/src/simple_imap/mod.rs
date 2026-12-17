@@ -378,9 +378,13 @@ impl SimpleImapService {
         self.search_budget = budget;
     }
 
+    /// The slot's connection, ready for a command. One left with a command a caller gave up on gets READ_SETTLE_MS
+    /// for its answer, then is replaced: Bridge may take minutes over an abandoned search (ADR-025, ADR-027).
     async fn ensure_connected(&self, guard: &mut Option<Conn>) -> Result<()> {
         if let Some(conn) = guard.as_mut() {
-            if conn.settle().await.is_ok()
+            let settled =
+                tokio::time::timeout(Duration::from_millis(READ_SETTLE_MS), conn.settle()).await;
+            if matches!(settled, Ok(Ok(())))
                 && conn.is_usable()
                 && (!conn.has_pending_data() || conn.noop().await.is_ok())
             {
@@ -516,13 +520,6 @@ impl SimpleImapService {
                 }
             };
         drop(pending);
-        if let Some(conn) = guard.as_mut().filter(|c| c.is_unsettled()) {
-            let settled =
-                tokio::time::timeout(Duration::from_millis(READ_SETTLE_MS), conn.settle()).await;
-            if !matches!(settled, Ok(Ok(()))) {
-                *guard = None;
-            }
-        }
         self.ensure_connected(&mut guard).await?;
         let slot = match index {
             0 => &self.conn,
@@ -666,8 +663,9 @@ impl SimpleImapService {
         }
     }
 
-    /// The folders this account keeps in its index (PROTONMAIL_AUTO_SYNC_FOLDER, or the account's own).
-    pub fn get_sync_folder_list(&self) -> Vec<String> {
+    /// The folders this account keeps in its index (PROTONMAIL_AUTO_SYNC_FOLDER, or the account's own); `*` is every
+    /// real folder now, or INBOX when the folder list cannot be read.
+    pub async fn get_sync_folder_list(&self) -> Vec<String> {
         let list: Vec<String> = self
             .config
             .runtime
@@ -678,6 +676,12 @@ impl SimpleImapService {
             .map(|entry| entry.trim().to_owned())
             .filter(|entry| !entry.is_empty())
             .collect();
+        if list.iter().any(|entry| entry == ALL_REAL_FOLDERS) {
+            return self
+                .all_folders_search_scope()
+                .await
+                .unwrap_or_else(|_| vec!["INBOX".to_owned()]);
+        }
         if list.is_empty() {
             vec!["INBOX".to_owned()]
         } else {

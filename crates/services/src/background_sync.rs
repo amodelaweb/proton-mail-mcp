@@ -524,11 +524,15 @@ impl<M: SyncMailbox, X: SyncIndex> Inner<M, X> {
     }
 
     // autoSyncFolder may list several folders ("INBOX,Sent") for the index sync, but IDLE watches one mailbox per
-    // connection: the first.
+    // connection: the first; INBOX for `*` (every real folder), where new mail arrives.
     fn primary_idle_folder(&self) -> Option<String> {
         let status = self.status();
         let first = status.folder.as_deref()?.split(',').next()?.trim();
-        (!first.is_empty()).then(|| first.to_owned())
+        match first {
+            "" => None,
+            "*" => Some("INBOX".to_owned()),
+            folder => Some(folder.to_owned()),
+        }
     }
 
     fn start_idle_loop(self: &Arc<Self>) {

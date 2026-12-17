@@ -222,7 +222,7 @@ pub async fn maybe_refresh_local_index(
     input: RefreshInput,
 ) -> ToolResult<Option<Refreshed>> {
     let folders: Option<Vec<String>> = match input.folder.as_deref() {
-        Some("INBOX") => Some(imap.get_sync_folder_list()),
+        Some("INBOX") => Some(imap.get_sync_folder_list().await),
         Some(folder) if !folder.is_empty() => Some(vec![folder.to_owned()]),
         _ => None,
     };
