@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.3.4](https://github.com/amodelaweb/proton-mail-mcp/compare/v1.3.3...v1.3.4) (2026-12-17)
+
+
+### 🐛 Bug Fixes
+
+* bound every settle; sync all folders with * ([#35](https://github.com/amodelaweb/proton-mail-mcp/issues/35)) ([e5f2f5a](https://github.com/amodelaweb/proton-mail-mcp/commit/e5f2f5a786edeb9cf120ef09429d22873b1f52e9))
+
 ## [1.3.3](https://github.com/amodelaweb/proton-mail-mcp/compare/v1.3.2...v1.3.3) (2026-12-17)
 
 
