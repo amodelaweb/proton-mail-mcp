@@ -1,58 +1,55 @@
 # Proton Mail MCP
 
-Let Claude read, search, sort and write your Proton Mail. **You** decide how far it can go.
+Your Proton Mail, inside Claude.
 
-**In short**
+Ask Claude what came in overnight, which threads still wait on you, or what that PDF invoice says. Have it file the newsletters and draft the reply you keep putting off. You choose how far it goes, from read-only up to the whole mailbox.
 
-- Runs on your own computer, next to Proton Mail Bridge.
-- One program. Nothing else to install.
-- Also a command-line tool for scripts.
+It runs on your own computer, next to Proton Mail Bridge, as one program with nothing else to install. The same program is a command-line tool for your scripts.
 
-> ⚠️ **Good to know.** Mail that Claude reads is sent to the AI provider, like anything in a chat. An email can
-> also try to trick the AI. Start in `drafts` or `read-only` mode (see [Safety](#%EF%B8%8F-safety)).
+> **Before you start:** mail that Claude reads is sent to the AI provider, like anything else you paste into a chat. An
+> email can also carry instructions meant to trick the AI. Start in `drafts` or `read-only` mode (see [Safety](#safety)).
 
-## 📦 Install in 3 steps
+## Install in three steps
 
-### Step 1: Proton Mail Bridge
+### 1. Run Proton Mail Bridge
 
-Proton Mail is encrypted. **Proton Mail Bridge** is Proton's own app that unlocks your mail on your own computer.
-This server only talks to that app, so your mail is never decrypted anywhere else.
+Proton Mail is end-to-end encrypted. Proton Mail Bridge is Proton's own app that decrypts your mail on your computer, and this server only talks to that app. Your mail is never decrypted anywhere else.
 
 1. Install [Proton Mail Bridge](https://proton.me/mail/bridge). It needs a paid Proton plan.
 2. Sign in, wait for the first sync, and leave it running.
-3. Copy the **Bridge password** shown in Bridge. It is **not** your Proton password.
+3. Copy the Bridge password that Bridge shows you. It is not your Proton password.
 
 On a server without a screen, start Bridge with `--cli`.
 
-### Step 2: Install Proton Mail MCP
+### 2. Install Proton Mail MCP
 
-Pick **one**:
+Pick one:
 
-- **Claude Desktop (easiest).** Download your file and double-click it:
+- **Claude Desktop (easiest).** Download the file for your system and double-click it:
   [Mac, Apple silicon](https://github.com/amodelaweb/proton-mail-mcp/releases/latest/download/proton-mail-mcp-darwin-arm64.mcpb) ·
   [Mac, Intel](https://github.com/amodelaweb/proton-mail-mcp/releases/latest/download/proton-mail-mcp-darwin-x64.mcpb) ·
   [Windows](https://github.com/amodelaweb/proton-mail-mcp/releases/latest/download/proton-mail-mcp-win32-x64.mcpb) ·
   [Linux x64](https://github.com/amodelaweb/proton-mail-mcp/releases/latest/download/proton-mail-mcp-linux-x64.mcpb) ·
   [Linux ARM](https://github.com/amodelaweb/proton-mail-mcp/releases/latest/download/proton-mail-mcp-linux-arm64.mcpb).
-  Claude Desktop asks for your Proton address and the Bridge password. For **Safety mode**, type `drafts` to start.
+  Claude Desktop asks for your Proton address and the Bridge password. For Safety mode, type `drafts` to start.
 - **Homebrew** (macOS, Linux): `brew tap amodelaweb/tap && brew install proton-mail-mcp`
 - **Manual:** download the archive for your system from the
   [latest release](https://github.com/amodelaweb/proton-mail-mcp/releases/latest) and put `proton-mail-mcp` on your
   `PATH`.
 
-### Step 3: Connect it to Claude Desktop
+### 3. Connect it to Claude Desktop
 
-Used the double-click file? **You're done.** Otherwise, quit Claude Desktop and run:
+If you used the double-click file, you're done. Otherwise, quit Claude Desktop and run:
 
 ```bash
 proton-mail-mcp setup-claude-desktop
 ```
 
-Then reopen Claude Desktop. Setup starts you in `drafts` mode: Claude can read and write drafts, but not send.
+Reopen Claude Desktop. Setup puts you in `drafts` mode, where Claude can read mail and write drafts but can't send.
 
-**✅ Check it works:** ask Claude *"run the Proton Mail doctor"*.
+To check it works, ask Claude to *"run the Proton Mail doctor"*.
 
-Setup also starts indexing your mail in the background. You can close it any time; it continues where it stopped.
+Setup also starts indexing your mail in the background. Close it whenever you like; it picks up where it stopped.
 
 ## Use it from other apps
 
@@ -81,7 +78,7 @@ Setup also starts indexing your mail in the background. You can close it any tim
 }
 ```
 
-- A password can be given directly (`PROTONMAIL_PASSWORD`), as a command that prints it (`..._COMMAND`) or as a
+- Give the password directly (`PROTONMAIL_PASSWORD`), as a command that prints it (`..._COMMAND`) or as a
   file (`..._FILE`).
 - If the app can't find `proton-mail-mcp`, use its full path.
 - Coming from the npm version? Run `setup-claude-desktop` again. It updates your entry and keeps your settings.
@@ -90,22 +87,22 @@ Setup also starts indexing your mail in the background. You can close it any tim
 
 ## What Claude can do
 
-150 tools. The main ones:
+There are 150 tools. The ones you'll use most:
 
-- **See your mail in Claude:** `show_mailbox`, `show_email` open an inbox and emails you can act on or hand to Claude ([MCP Apps](docs/mcp-apps.md))
-- **Read and search:** `search_mail`, `get_email_content` (clean text, with button links)
-- **Threads:** `get_threads`, `get_thread_graph`, `get_related_emails`
+- **See your mail in Claude:** `show_mailbox` and `show_email` open an inbox and emails you can act on or hand to Claude ([MCP Apps](docs/mcp-apps.md))
+- **Read and search:** `search_mail`, and `get_email_content` for clean text with button links kept
+- **Follow threads:** `get_threads`, `get_thread_graph`, `get_related_emails`
 - **Triage:** `get_inbox_digest`, `get_actionable_threads`, `get_follow_up_candidates`
-- **Organise:** `move_email`, `archive_email`, `file_emails` (Claude picks labels and folders)
+- **Organise:** `move_email`, `archive_email`, and `file_emails`, where Claude picks the labels and folders
 - **Write:** `create_draft`, `create_reply_draft`, `send_email`, `schedule_draft`
 - **Contacts:** `get_contacts`, contact lists, `send_to_contact_list`
-- **Attachments:** `get_attachment_text` (PDF, Office, images with built-in OCR)
-- **Watch for mail:** `create_mail_watch`, `wait_for_mail_match` (returns sign-in codes and links), and MCP events for new mail. See [docs/mail-watches.md](docs/mail-watches.md), [docs/mail-events.md](docs/mail-events.md)
+- **Attachments:** `get_attachment_text` reads PDF, Office files and images, with built-in OCR
+- **Watch for mail:** `create_mail_watch`, and `wait_for_mail_match`, which returns sign-in codes and links; MCP events announce new mail. See [docs/mail-watches.md](docs/mail-watches.md) and [docs/mail-events.md](docs/mail-events.md)
 - **Health:** `run_doctor`, `get_index_status`
 
-Full list: [docs/cli.md](docs/cli.md). Every tool also works from the terminal: `proton-mail-mcp tool <name>`.
+The full list is in [docs/cli.md](docs/cli.md). Every tool also runs from the terminal: `proton-mail-mcp tool <name>`.
 
-## 🛡️ Safety
+## Safety
 
 One setting decides what Claude may do: `PROTONMAIL_MODE`.
 
@@ -116,20 +113,20 @@ One setting decides what Claude may do: `PROTONMAIL_MODE`.
 | `assisted` | ✓ | ✓ | ✓ | needs `confirmed: true` | |
 | `full` | ✓ | ✓ | ✓ | ✓ | ✓ |
 
-If you set no mode at all, it is `full`. Extra safety switches:
+With no mode set, you get `full`. Three more switches tighten it:
 
-- `PROTONMAIL_APPROVAL=require`: every send or delete waits for **your** yes. Your app must show MCP approval
+- `PROTONMAIL_APPROVAL=require`: every send or delete waits for your yes. Your app must show MCP approval
   prompts (elicitation); Claude's chats show them on MCP 2026-07-28, which this server speaks.
-- `PROTONMAIL_RESTRICT_OUTBOUND_TO_SELF=true`: mail can only go to you. Great for trying it out.
-- `PROTONMAIL_SEND_DELAY_SECONDS=30`: 30 seconds to undo a send.
+- `PROTONMAIL_RESTRICT_OUTBOUND_TO_SELF=true`: mail can only go to you, which makes a safe first test.
+- `PROTONMAIL_SEND_DELAY_SECONDS=30`: you get 30 seconds to undo a send.
 
-Emails can hide instructions for the AI. Every email Claude reads is marked as "written by someone else", and the marks are taken out of anything Claude writes. If Claude copies email text, or an address it only saw inside an email, into what it sends, it must ask you first. Details: [docs/prompt-injection.md](docs/prompt-injection.md).
+Emails can hide instructions for the AI. Every email Claude reads is marked as written by someone else, and those marks are stripped from anything Claude writes. If Claude copies email text into what it sends, or an address it only saw inside an email, it has to ask you first. Details: [docs/prompt-injection.md](docs/prompt-injection.md).
 
-Every change is also written to an audit log that shows if anyone edits it.
+Every change also goes into an audit log that shows if anyone has edited it.
 
 ## Search index
 
-Search uses a local index on your disk. It builds itself after setup and stays up to date.
+Search runs against a local index on your disk. It builds itself after setup and keeps up with new mail.
 
 ```bash
 proton-mail-mcp index-status --watch          # watch the first index
@@ -148,8 +145,8 @@ Add `--json` to any command, or `--help` to see its options. Reference: [docs/cl
 
 ## Where this comes from
 
-A Rust rewrite of [googlarz/proton-mail-bridge-client](https://github.com/googlarz/proton-mail-bridge-client)
-(TypeScript, MIT). Same tools, settings and data folder, so existing setups keep working. New here:
+This is a Rust rewrite of [googlarz/proton-mail-bridge-client](https://github.com/googlarz/proton-mail-bridge-client)
+(TypeScript, MIT). It keeps the same tools, settings and data folder, so existing setups keep working. What the rewrite adds:
 
 | New | What you get |
 |---|---|
@@ -165,8 +162,8 @@ A Rust rewrite of [googlarz/proton-mail-bridge-client](https://github.com/googla
 | Indexing during setup | Runs in the background and resumes |
 | Remote access | Use it from claude.ai with your own login (OAuth). Experimental |
 
-**Status:** local use is covered by 1,890+ tests and was checked read-only against a real Bridge. Remote access is
-**experimental**: not yet tested with a live login provider.
+Status: local use is covered by more than 2,000 tests and was checked read-only against a real Bridge. Remote access is
+experimental and not yet tested with a live login provider.
 
 Not affiliated with or endorsed by Proton AG. Proton and Proton Mail are trademarks of Proton AG.
 
