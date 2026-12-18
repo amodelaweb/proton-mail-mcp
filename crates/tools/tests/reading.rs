@@ -1073,3 +1073,54 @@ async fn a_search_over_marketing_mail_lists_only_real_attachments() {
         }
     }
 }
+
+/// A slow tool call logs where its time went, at info level, without addresses or subjects (ADR-030): here a read
+/// whose first LOGIN Bridge answers 40 s late, made again on a connection of its own.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_slow_read_logs_its_phases_at_info_level() {
+    let rig = Rig::start(vec![(
+        "owner@example.com",
+        inbox(vec![message(1, "Private subject", "secret@x.com")]),
+    )])
+    .await;
+    rig.bridges[0].delay_next("LOGIN", 40_000);
+    let started = std::time::Instant::now();
+    let read = rig
+        .call("get_email_by_id", json!({ "emailId": "INBOX::1" }))
+        .await;
+    assert!(!read.error, "{}", read.text);
+    assert!(started.elapsed() < std::time::Duration::from_secs(16));
+    let page = pmb_core::logger::logger().get_logs(None, Some(500));
+    let line = page
+        .entries
+        .iter()
+        .rev()
+        .find(|e| {
+            e.message == "Slow tool call"
+                && e.data
+                    .as_ref()
+                    .is_some_and(|d| d["tool"] == "get_email_by_id")
+        })
+        .expect("a slow-call line");
+    let data = line.data.clone().unwrap();
+    assert_eq!(data["readRetries"], 1, "{data}");
+    assert!(data["ms"].as_u64().unwrap() >= 10_000, "{data}");
+    // The hung LOGIN is counted where it happened, though its step was given up on.
+    assert!(data["connectMs"].as_u64().unwrap() >= 10_000, "{data}");
+    for key in [
+        "waitMs",
+        "settleMs",
+        "connectMs",
+        "selectMs",
+        "fetchMs",
+        "labelsMs",
+        "otherMs",
+    ] {
+        assert!(data[key].is_u64(), "{key}: {data}");
+    }
+    let text = data.to_string();
+    assert!(
+        !text.contains("secret@x.com") && !text.contains("Private subject"),
+        "{text}"
+    );
+}

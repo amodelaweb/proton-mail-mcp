@@ -240,7 +240,18 @@ impl Dispatcher {
             bundles.iter().map(|bundle| &*bundle.imap).collect()
         };
         let run = pmb_mail::simple_imap::interactive_scope(&services, self.run(&mut call, client));
-        let mut result = match Box::pin(run).await {
+        // Where a slow call's time went, at info level (ADR-030): the tool, not its arguments.
+        let phases = std::sync::Arc::new(pmb_mail::simple_imap::CallPhases::default());
+        let started = std::time::Instant::now();
+        let outcome = Box::pin(pmb_mail::simple_imap::with_call_phases(phases.clone(), run)).await;
+        let took = started.elapsed();
+        if took >= std::time::Duration::from_millis(pmb_mail::simple_imap::SLOW_CALL_LOG_MS) {
+            let mut fields = phases.fields(took);
+            fields["tool"] = json!(name);
+            fields["ok"] = json!(outcome.is_ok());
+            logger().info("Slow tool call", "MCPServer", Some(fields));
+        }
+        let mut result = match outcome {
             Ok(result) => result,
             Err(error) => Box::pin(self.shape_error(error, &call, as_protocol)).await?,
         };

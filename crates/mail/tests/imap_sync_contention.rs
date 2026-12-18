@@ -230,3 +230,78 @@ async fn a_sync_pauses_between_fetches_while_a_read_runs() {
     assert_eq!(sync.await.unwrap().unwrap().emails.len(), 40);
     assert_eq!(window_fetches(), 2);
 }
+
+// ---- every step of a read is bounded (ADR-030) ------------------------------------------------------------------------
+
+/// A read must answer well inside a client's 60 s: one hung step (READ_HANG_MS, 10 s), then a connection of its own.
+const READ_BOUND: Duration = Duration::from_secs(16);
+
+async fn timed_read(service: &pmb_mail::SimpleImapService, id: &str) -> Duration {
+    let started = Instant::now();
+    let read = service.get_email_by_id(id).await;
+    let took = started.elapsed();
+    assert!(read.is_ok(), "{id}: {:?} after {took:?}", read.err());
+    assert!(took < READ_BOUND, "{id} took {took:?}");
+    took
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_read_whose_login_hangs_answers_on_a_connection_of_its_own() {
+    let bridge = bridge_with(vec![(
+        "INBOX".into(),
+        FakeFolder::new(7, (1..=5).map(message).collect()),
+    )])
+    .await;
+    let service = service(&bridge);
+    // The first connection's LOGIN is answered 40 s late.
+    bridge.delay_next("LOGIN", 40_000);
+    timed_read(&service, "INBOX::5").await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_read_whose_select_hangs_answers_on_a_connection_of_its_own() {
+    let bridge = bridge_with(vec![
+        (
+            "INBOX".into(),
+            FakeFolder::new(7, (1..=5).map(message).collect()),
+        ),
+        (
+            "Archive".into(),
+            FakeFolder::new(8, (1..=5).map(message).collect()),
+        ),
+    ])
+    .await;
+    let service = service(&bridge);
+    service.get_folders(false).await.unwrap();
+    service.get_email_by_id("INBOX::5").await.unwrap();
+    bridge.delay_next("EXAMINE \"Archive\"", 40_000);
+    timed_read(&service, "Archive::5").await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_read_that_finds_every_connection_taken_answers_on_a_connection_of_its_own() {
+    let (bridge, service) = ready_inbox().await;
+    // Four searches hold the main connection and the three label connections for 40 s.
+    for _ in 0..4 {
+        bridge.delay_next("UID SEARCH", 40_000);
+    }
+    let searches: Vec<_> = (0..4)
+        .map(|_| {
+            let service = service.clone();
+            tokio::spawn(async move {
+                service
+                    .search_emails(&pmb_core::types::SearchEmailsInput {
+                        folder: Some("INBOX".into()),
+                        subject: Some("x".into()),
+                        ..pmb_core::types::SearchEmailsInput::default()
+                    })
+                    .await
+            })
+        })
+        .collect();
+    tokio::time::sleep(Duration::from_millis(2_500)).await;
+    timed_read(&service, "INBOX::39").await;
+    for search in searches {
+        search.abort();
+    }
+}

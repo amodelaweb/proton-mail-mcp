@@ -250,6 +250,97 @@ pub(crate) fn in_interactive_task() -> bool {
     INTERACTIVE_TASK.try_with(|()| ()).is_ok()
 }
 
+/// Where one tool call's IMAP time went, summed over its connections (ADR-030): set up by the caller with
+/// `with_call_phases`, filled in by the steps below, read back when the call ends. Milliseconds.
+#[derive(Debug, Default)]
+pub struct CallPhases {
+    /// Waiting for a connection (the main one, then any label connection).
+    pub wait_ms: AtomicU64,
+    /// Reading off a command another caller gave up on.
+    pub settle_ms: AtomicU64,
+    /// Opening a connection: TCP, TLS, LOGIN, CAPABILITY.
+    pub connect_ms: AtomicU64,
+    /// SELECT or EXAMINE.
+    pub select_ms: AtomicU64,
+    /// A message read's FETCH.
+    pub fetch_ms: AtomicU64,
+    /// A message read's label lookup after its FETCH.
+    pub labels_ms: AtomicU64,
+    /// Steps of a message read taken as hung and made again on a connection of its own.
+    pub retries: AtomicU64,
+}
+
+impl CallPhases {
+    /// The phases as log fields; `total` is the whole call, so what no phase covers shows as `otherMs`.
+    pub fn fields(&self, total: Duration) -> Value {
+        let get = |a: &AtomicU64| a.load(Ordering::Relaxed);
+        let counted = get(&self.wait_ms)
+            + get(&self.settle_ms)
+            + get(&self.connect_ms)
+            + get(&self.select_ms)
+            + get(&self.fetch_ms)
+            + get(&self.labels_ms);
+        let total = total.as_millis() as u64;
+        json!({
+            "ms": total,
+            "waitMs": get(&self.wait_ms),
+            "settleMs": get(&self.settle_ms),
+            "connectMs": get(&self.connect_ms),
+            "selectMs": get(&self.select_ms),
+            "fetchMs": get(&self.fetch_ms),
+            "labelsMs": get(&self.labels_ms),
+            "otherMs": total.saturating_sub(counted),
+            "readRetries": get(&self.retries),
+        })
+    }
+}
+
+tokio::task_local! {
+    static CALL_PHASES: Arc<CallPhases>;
+}
+
+/// Runs `call` with `phases` collecting where its IMAP time goes.
+pub async fn with_call_phases<F: std::future::Future>(
+    phases: Arc<CallPhases>,
+    call: F,
+) -> F::Output {
+    CALL_PHASES.scope(phases, call).await
+}
+
+/// Counts a message read's step made again on a connection of its own.
+pub(crate) fn note_retry() {
+    let _ = CALL_PHASES.try_with(|phases| phases.retries.fetch_add(1, Ordering::Relaxed));
+}
+
+/// Times one phase of the current call until dropped, so a step that is given up on (its future dropped by a
+/// timeout) still counts the time it took.
+pub(crate) struct PhaseTimer {
+    phase: fn(&CallPhases) -> &AtomicU64,
+    started: Instant,
+}
+
+impl PhaseTimer {
+    pub(crate) fn start(phase: fn(&CallPhases) -> &AtomicU64) -> Self {
+        Self {
+            phase,
+            started: Instant::now(),
+        }
+    }
+}
+
+impl Drop for PhaseTimer {
+    fn drop(&mut self) {
+        note_phase(self.phase, self.started.elapsed());
+    }
+}
+
+/// Adds `elapsed` to one phase of the current call, if anyone is collecting.
+pub(crate) fn note_phase(phase: fn(&CallPhases) -> &AtomicU64, elapsed: Duration) {
+    let _ = CALL_PHASES.try_with(|phases| {
+        phase(phases).fetch_add(elapsed.as_millis() as u64, Ordering::Relaxed);
+    });
+}
+
 pub(crate) struct PendingGuard<'a>(&'a AtomicUsize);
 
 impl Drop for PendingGuard<'_> {
@@ -448,8 +539,10 @@ impl SimpleImapService {
     /// for its answer, then is replaced: Bridge may take minutes over an abandoned search (ADR-025, ADR-027).
     async fn ensure_connected(&self, guard: &mut Option<Conn>) -> Result<()> {
         if let Some(conn) = guard.as_mut() {
+            let timer = PhaseTimer::start(|p| &p.settle_ms);
             let settled =
                 tokio::time::timeout(Duration::from_millis(READ_SETTLE_MS), conn.settle()).await;
+            drop(timer);
             if matches!(settled, Ok(Ok(())))
                 && conn.is_usable()
                 && (!conn.has_pending_data() || conn.noop().await.is_ok())
@@ -459,13 +552,15 @@ impl SimpleImapService {
             // Gone, or left mid-command by a caller that gave up: never reused.
             *guard = None;
         }
+        let timer = PhaseTimer::start(|p| &p.connect_ms);
         let opened = tokio::select! {
-            opened = conn::open(&self.config) => opened?,
+            opened = conn::open(&self.config) => opened,
             () = self.abort_connect.notified() => {
-                return Err(MailError::imap("Connection closed", Some("NoConnection")));
+                Err(MailError::imap("Connection closed", Some("NoConnection")))
             }
         };
-        *guard = Some(opened);
+        drop(timer);
+        *guard = Some(opened?);
         Ok(())
     }
 
@@ -581,6 +676,7 @@ impl SimpleImapService {
         let mark = self.reading();
         self.pending_ops.fetch_add(1, Ordering::SeqCst);
         let pending = PendingGuard(&self.pending_ops);
+        let waited = PhaseTimer::start(|p| &p.wait_ms);
         let main = self.conn.lock();
         tokio::pin!(main);
         let (mut guard, index) =
@@ -594,6 +690,7 @@ impl SimpleImapService {
                     }
                 }
             };
+        drop(waited);
         drop(pending);
         self.ensure_connected(&mut guard).await?;
         let slot = match index {
@@ -611,6 +708,23 @@ impl SimpleImapService {
         read_only: bool,
         interactive: Option<InteractiveGuard<'a>>,
     ) -> Result<Mailbox<'a>> {
+        let timer = PhaseTimer::start(|p| &p.select_ms);
+        let opened = self.open_folder(&mut guard, folder, read_only).await;
+        drop(timer);
+        opened?;
+        Ok(Mailbox {
+            guard,
+            _interactive: interactive,
+        })
+    }
+
+    /// SELECT (or EXAMINE) on a connected slot, once more on a fresh connection when Bridge closed this one.
+    async fn open_folder(
+        &self,
+        guard: &mut MutexGuard<'_, Option<Conn>>,
+        folder: &str,
+        read_only: bool,
+    ) -> Result<()> {
         // INFALLIBLE: the caller connected it.
         let first = guard
             .as_mut()
@@ -622,8 +736,8 @@ impl SimpleImapService {
             // Bridge closes a connection whose open folder another client deleted; nothing was sent for this call
             // yet, so open a new connection and take the lock once more.
             Err(error) if error.is_no_connection() => {
-                *guard = None;
-                self.ensure_connected(&mut guard).await?;
+                **guard = None;
+                self.ensure_connected(guard).await?;
                 // INFALLIBLE: just connected.
                 guard
                     .as_mut()
@@ -633,10 +747,20 @@ impl SimpleImapService {
             }
             Err(error) => return Err(error),
         }
-        Ok(Mailbox {
-            guard,
-            _interactive: interactive,
-        })
+        Ok(())
+    }
+
+    /// A message read's fallback (ADR-030): a connection of its own, opened and with `folder` EXAMINEd, outside the
+    /// shared ones, which may all be taken or wedged. It is closed when `slot` is dropped.
+    pub(crate) async fn with_own_read_mailbox<'a>(
+        &'a self,
+        slot: &'a Mutex<Option<Conn>>,
+        folder: &str,
+    ) -> Result<Mailbox<'a>> {
+        let mut guard = slot.lock().await;
+        self.ensure_connected(&mut guard).await?;
+        self.open_in(guard, folder, true, Some(self.reading()))
+            .await
     }
 
     /// An interactive connection without opening a folder (STATUS, LIST, APPEND, CREATE...).

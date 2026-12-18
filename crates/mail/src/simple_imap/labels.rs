@@ -153,7 +153,10 @@ impl SimpleImapService {
             return HashSet::new();
         }
         self.load_label_cache();
-        let Ok(folders) = self.get_folder_structure().await else {
+        // The folder list too is a step of the read: bounded by the label deadline (ADR-030).
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        let Ok(Ok(folders)) = tokio::time::timeout(remaining, self.get_folder_structure()).await
+        else {
             return HashSet::new();
         };
         let labels: Vec<String> = folders
@@ -261,8 +264,10 @@ impl SimpleImapService {
         if asked.is_empty() {
             return answers;
         }
-        // Paths only: the counts a STATUS of every folder would add are not needed here.
-        let Ok(folders) = self.get_folder_structure().await else {
+        // Paths only: the counts a STATUS of every folder would add are not needed here. Bounded by the deadline.
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        let Ok(Ok(folders)) = tokio::time::timeout(remaining, self.get_folder_structure()).await
+        else {
             for (index, _, _) in &asked {
                 answers[*index].complete = false;
             }
