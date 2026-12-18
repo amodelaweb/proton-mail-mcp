@@ -1,5 +1,20 @@
 # Changelog
 
+## [1.5.0](https://github.com/amodelaweb/proton-mail-mcp/compare/v1.4.0...v1.5.0) (2026-12-18)
+
+
+### ✨ Features
+
+* deliver attachments as links, files or pages ([#64](https://github.com/amodelaweb/proton-mail-mcp/issues/64)) ([9e303bf](https://github.com/amodelaweb/proton-mail-mcp/commit/9e303bf7d06c6cbda08fca08b02181dc0db517ae))
+* list prompts, resources and templates before setup ([#57](https://github.com/amodelaweb/proton-mail-mcp/issues/57)) ([fdf5725](https://github.com/amodelaweb/proton-mail-mcp/commit/fdf572500624dcfd3105e161ca9a507770647cab))
+
+
+### 🐛 Bug Fixes
+
+* check Sent before reporting a send failed ([#61](https://github.com/amodelaweb/proton-mail-mcp/issues/61)) ([527104b](https://github.com/amodelaweb/proton-mail-mcp/commit/527104b939af873274ab0551e8d6adf63363d243))
+* confirm a timed-out move before answering ([#59](https://github.com/amodelaweb/proton-mail-mcp/issues/59)) ([ec26b88](https://github.com/amodelaweb/proton-mail-mcp/commit/ec26b8822829209b3ad89cd1a5cc21d0457e18c6))
+* give interactive calls priority over sync ([#63](https://github.com/amodelaweb/proton-mail-mcp/issues/63)) ([4e2db4d](https://github.com/amodelaweb/proton-mail-mcp/commit/4e2db4d1d3d731bb30c831dd274145ac5558c978))
+
 ## [1.4.0](https://github.com/amodelaweb/proton-mail-mcp/compare/v1.3.8...v1.4.0) (2026-12-18)
 
 
