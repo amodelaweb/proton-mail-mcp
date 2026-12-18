@@ -1,5 +1,22 @@
 # Changelog
 
+## [1.4.0](https://github.com/amodelaweb/proton-mail-mcp/compare/v1.3.8...v1.4.0) (2026-12-18)
+
+
+### ✨ Features
+
+* ship an Agent Plugins manifest and mcp.json ([#54](https://github.com/amodelaweb/proton-mail-mcp/issues/54)) ([ceb9da2](https://github.com/amodelaweb/proton-mail-mcp/commit/ceb9da27d8b42548569b526a3bdf920632c1fd60))
+
+
+### 🐛 Bug Fixes
+
+* build Linux binaries for glibc 2.28 ([#55](https://github.com/amodelaweb/proton-mail-mcp/issues/55)) ([f5da597](https://github.com/amodelaweb/proton-mail-mcp/commit/f5da5979267bc7cb93ab86d1029bf11c3c7aa3e1))
+
+
+### 📚 Documentation
+
+* add the mcprush badge and install option ([#52](https://github.com/amodelaweb/proton-mail-mcp/issues/52)) ([94fcaa8](https://github.com/amodelaweb/proton-mail-mcp/commit/94fcaa8481c95dd3f8e89fd3f52b06ddc885e0fd))
+
 ## [1.3.8](https://github.com/amodelaweb/proton-mail-mcp/compare/v1.3.7...v1.3.8) (2026-12-18)
 
 
