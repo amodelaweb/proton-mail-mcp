@@ -23,6 +23,11 @@ regex.workspace = true
 url.workspace = true
 percent-encoding.workspace = true
 base64.workspace = true
+hex.workspace = true
+# Download-link tokens (downloads.rs), as pmb-core draws its nonces.
+getrandom = "0.4"
+# PROTONMAIL_DOWNLOAD_STORE=s3: request signing only (sans-IO); the requests go through reqwest below.
+rusty-s3 = { version = "0.12", default-features = false, features = ["rustcrypto", "xml"] }
 indexmap.workspace = true
 # Only the model types (Tool) for the tool list; the server lives in crates/app.
 rmcp.workspace = true

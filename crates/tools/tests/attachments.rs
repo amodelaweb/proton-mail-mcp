@@ -10,6 +10,8 @@ use std::path::{Path, PathBuf};
 use base64::Engine;
 use chrono::{TimeZone, Utc};
 use common::{CERTIFICATE, account, config, runtime};
+#[path = "../../mail/tests/extract_fixtures/mod.rs"]
+mod extract_fixtures;
 use pmb_core::helpers::{create_email_id, slugify_account_address};
 use pmb_core::server_state_paths::ServerStateConfig;
 use pmb_core::types::ProtonRuntimeConfig;
@@ -272,24 +274,208 @@ async fn as_image_leaves_a_non_image_attachment_as_base64_text() {
     assert_eq!(answer.json.unwrap()["base64"], "ZGF0YQ==");
 }
 
+/// A 500 KB PDF of 40 pages: far over the default 40 KB inline limit.
+fn large_pdf() -> Vec<u8> {
+    let filler = "Line of the long report. ".repeat(500);
+    let texts: Vec<String> = (1..=40)
+        .map(|page| format!("Page {page}. {filler}"))
+        .collect();
+    let pages: Vec<&str> = texts.iter().map(String::as_str).collect();
+    let pdf = extract_fixtures::build_pdf(&pages, false);
+    assert!(pdf.len() > 450 * 1024, "{} bytes", pdf.len());
+    pdf
+}
+
+fn real(path: &Path) -> PathBuf {
+    std::fs::canonicalize(path).unwrap()
+}
+
+/// The PDF attachment over the default inline limit (the shared fixture raises it).
+async fn pdf_env(pdf: &[u8]) -> Env {
+    Env::start(
+        &[part("invoice.pdf", "application/pdf", pdf.to_vec())],
+        false,
+        |runtime| {
+            runtime.max_inline_bytes = 40;
+        },
+    )
+    .await
+}
+
 #[tokio::test]
-async fn an_attachment_over_the_inline_limit_is_refused_with_the_way_out() {
-    let big = vec![b'x'; 1300];
-    let env = Env::start(&[part("big.txt", "text/plain", big)], false, |runtime| {
-        runtime.max_inline_bytes = 1;
-    })
-    .await;
-    let id = env.attachment_id("big.txt").await;
+async fn an_attachment_over_the_inline_limit_comes_with_a_download_path_instead_of_an_error() {
+    let pdf = large_pdf();
+    let env = pdf_env(&pdf).await;
+    let id = env.attachment_id("invoice.pdf").await;
+    for include_base64 in [false, true] {
+        let answer = env
+            .call(
+                "get_attachment_content",
+                json!({ "emailId": email_id(), "attachmentId": id, "includeBase64": include_base64 }),
+            )
+            .await;
+        assert!(!answer.error, "{}", answer.text);
+        let body = answer.json.unwrap();
+        assert!(body.get("base64").is_none(), "{body}");
+        assert!(
+            body.get("downloadUrl").is_none(),
+            "no link without the HTTP server or S3"
+        );
+        assert_eq!(body["filename"], "invoice.pdf");
+        assert_eq!(body["contentType"], "application/pdf");
+        assert_eq!(body["size"], pdf.len());
+        assert!(body["expiresAt"].is_string(), "{body}");
+        let path = PathBuf::from(body["downloadPath"].as_str().unwrap());
+        assert!(
+            real(&path).starts_with(real(&env.data.join("attachments/.download-links"))),
+            "{}",
+            path.display()
+        );
+        assert_eq!(std::fs::read(&path).unwrap(), pdf);
+        assert_eq!(
+            body.get("base64Omitted").is_some(),
+            include_base64,
+            "{body}"
+        );
+        // The citation of the attachment is still there.
+        assert!(
+            answer.raw["content"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|c| c["type"] == "resource_link")
+        );
+    }
+    env.untouched();
+}
+
+#[tokio::test]
+async fn as_file_returns_a_pdf_as_an_embedded_resource_without_the_inline_limit() {
+    let pdf = large_pdf();
+    let env = pdf_env(&pdf).await;
+    let id = env.attachment_id("invoice.pdf").await;
     let answer = env
         .call(
             "get_attachment_content",
-            json!({ "emailId": email_id(), "attachmentId": id, "includeBase64": true }),
+            json!({ "emailId": email_id(), "attachmentId": id, "asFile": true }),
         )
         .await;
-    assert!(answer.error);
+    assert!(!answer.error, "{}", answer.text);
+    let body = answer.json.unwrap();
+    assert_eq!(body["returnedAs"], "file");
+    assert!(
+        body.get("base64").is_none(),
+        "no base64 in the text: {body}"
+    );
+    let block = answer.raw["content"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|c| c["type"] == "resource")
+        .unwrap()
+        .clone();
     assert_eq!(
-        answer.text,
-        "Attachment is ~1KB decoded. Inline limit is 1KB. Set PROTONMAIL_ALLOW_FILE_DOWNLOAD_DIR and pass saveTo to write to disk instead, or increase the limit with PROTONMAIL_MAX_INLINE_KB."
+        block["resource"]["uri"],
+        pmb_tools::resources::build_attachment_resource_uri(&email_id(), &id)
+    );
+    assert_eq!(block["resource"]["mimeType"], "application/pdf");
+    let blob = base64::engine::general_purpose::STANDARD
+        .decode(block["resource"]["blob"].as_str().unwrap())
+        .unwrap();
+    assert_eq!(blob, pdf);
+    // resources/read of the same address returns the same blob.
+    let read = env
+        .dispatcher
+        .read_resource(block["resource"]["uri"].as_str().unwrap())
+        .await
+        .unwrap();
+    assert_eq!(read["contents"][0]["blob"], block["resource"]["blob"]);
+    assert_eq!(read["contents"][0]["mimeType"], "application/pdf");
+}
+
+#[tokio::test]
+async fn reading_an_attachment_resource_has_no_inline_limit() {
+    let pdf = large_pdf();
+    let env = pdf_env(&pdf).await;
+    let id = env.attachment_id("invoice.pdf").await;
+    let uri = pmb_tools::resources::build_attachment_resource_uri(&email_id(), &id);
+    let read = env.dispatcher.read_resource(&uri).await.unwrap();
+    let content = &read["contents"][0];
+    assert_eq!(content["mimeType"], "application/pdf");
+    let blob = base64::engine::general_purpose::STANDARD
+        .decode(content["blob"].as_str().unwrap())
+        .unwrap();
+    assert_eq!(blob, pdf);
+}
+
+#[tokio::test]
+async fn over_http_an_attachment_comes_as_a_single_use_link_that_is_audited() {
+    use pmb_tools::context::ToolContext;
+    use pmb_tools::downloads::{DOWNLOAD_LINK_TTL, DownloadIssuer, DownloadLinks};
+    use std::sync::Arc;
+    use tokio::io::AsyncReadExt;
+    let pdf = large_pdf();
+    let env = pdf_env(&pdf).await;
+    let id = env.attachment_id("invoice.pdf").await;
+    let links = Arc::new(DownloadLinks::new(
+        url::Url::parse("https://mail.example/files/").unwrap(),
+        DOWNLOAD_LINK_TTL,
+    ));
+    let base = env.dispatcher.context();
+    let context = ToolContext {
+        links: Some(DownloadIssuer {
+            links: Arc::clone(&links),
+            subject: "alice".into(),
+        }),
+        ..ToolContext::new(base.config.clone(), Arc::clone(&base.accounts))
+    };
+    let dispatcher = Dispatcher::from_context(Arc::new(context));
+    let answer = common::call(
+        &dispatcher,
+        "get_attachment_content",
+        json!({ "emailId": email_id(), "attachmentId": id, "includeBase64": true }),
+    )
+    .await;
+    assert!(!answer.error, "{}", answer.text);
+    let body = answer.json.unwrap();
+    assert!(
+        body.get("base64").is_none() && body.get("downloadPath").is_none(),
+        "{body}"
+    );
+    assert!(body["expiresAt"].as_str().unwrap().ends_with('Z'));
+    let url = body["downloadUrl"].as_str().unwrap();
+    let token = url.strip_prefix("https://mail.example/files/").unwrap();
+    assert!(links.redeem(token, Some("carol")).is_none());
+    let download = links.redeem(token, None).unwrap();
+    assert!(links.redeem(token, None).is_none(), "single use");
+    let path = download.path.clone();
+    let mut opened = download.open().await.unwrap();
+    assert!(
+        !path.exists(),
+        "a file made for the link is gone once it is open"
+    );
+    let mut served = Vec::new();
+    opened.file.read_to_end(&mut served).await.unwrap();
+    assert_eq!(served, pdf);
+    assert_eq!(opened.size, pdf.len() as u64);
+    assert_eq!(opened.content_type, "application/pdf");
+    assert_eq!(opened.filename, "invoice.pdf");
+    let audit = std::fs::read_to_string(env.data.join("audit.log")).unwrap();
+    let created = audit
+        .lines()
+        .find(|l| l.contains("download_link_created"))
+        .unwrap();
+    assert!(
+        created.contains("alice") && created.contains("get_attachment_content"),
+        "{created}"
+    );
+    let fetched = audit
+        .lines()
+        .find(|l| l.contains("\"download_link\""))
+        .unwrap();
+    assert!(
+        fetched.contains("alice") && !fetched.contains(token),
+        "{fetched}"
     );
 }
 
@@ -325,31 +511,71 @@ async fn get_attachment_content_with_save_to_saves_a_large_attachment_instead_of
 }
 
 #[tokio::test]
-async fn save_to_needs_the_download_directory() {
+async fn without_a_download_directory_saves_go_to_the_default_one() {
     let env = Env::start(&report_parts(), false, |_| {}).await;
     let id = env.attachment_id("report.txt").await;
+    let default = env.data.join("attachments");
     let content = env
         .call(
             "get_attachment_content",
             json!({ "emailId": email_id(), "attachmentId": id, "saveTo": "a.txt" }),
         )
         .await;
-    assert!(content.error);
+    assert!(!content.error, "{}", content.text);
     assert_eq!(
-        content.text,
-        "PROTONMAIL_ALLOW_FILE_DOWNLOAD_DIR env var is not set."
+        std::fs::read_to_string(default.join("a.txt")).unwrap(),
+        "data"
     );
     let save = env
         .call(
             "save_attachment",
-            json!({ "emailId": email_id(), "attachmentId": id, "saveTo": "a.txt" }),
+            json!({ "emailId": email_id(), "attachmentId": id, "saveTo": "sub/b.txt" }),
         )
         .await;
-    assert!(save.error);
+    assert!(!save.error, "{}", save.text);
     assert_eq!(
-        save.text,
-        "PROTONMAIL_ALLOW_FILE_DOWNLOAD_DIR must be set to use saveTo."
+        std::fs::read_to_string(default.join("sub/b.txt")).unwrap(),
+        "data"
     );
+    let relative = env
+        .call(
+            "save_attachments",
+            json!({ "emailId": email_id(), "outputPath": "all" }),
+        )
+        .await;
+    assert!(!relative.error, "{}", relative.text);
+    assert_eq!(
+        std::fs::read_to_string(default.join("all/report.txt")).unwrap(),
+        "data"
+    );
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = std::fs::metadata(&default).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o700);
+    }
+    // Outside the default directory is still refused, and the server's state is never a target.
+    let outside = env.root.path().join("elsewhere.txt");
+    let refused = env
+        .call(
+            "save_attachment",
+            json!({ "emailId": email_id(), "attachmentId": id, "outputPath": outside.display().to_string() }),
+        )
+        .await;
+    assert!(refused.error);
+    assert_eq!(
+        refused.text,
+        "outputPath path escapes the allowed directory."
+    );
+    assert!(!outside.exists());
+    let escaping = env
+        .call(
+            "get_attachment_content",
+            json!({ "emailId": email_id(), "attachmentId": id, "saveTo": "../audit.log" }),
+        )
+        .await;
+    assert!(escaping.error);
+    env.untouched();
 }
 
 #[tokio::test]

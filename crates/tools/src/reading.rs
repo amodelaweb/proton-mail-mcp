@@ -2,6 +2,7 @@
 //! indexed), digests, follow-ups, contacts, volume, and exporting or importing a message.
 
 use std::collections::HashSet;
+use std::path::PathBuf;
 use std::sync::Arc;
 
 use base64::Engine;
@@ -1977,6 +1978,21 @@ async fn export_email(ctx: &ToolContext, call: &Call) -> ToolResult {
         .map(str::to_owned)
     {
         result["emailId"] = json!(ctx.prefixed_id_for(&bundle, &id));
+    }
+    // The file is on the server's disk: a remote caller gets it through a link.
+    if let Some(path) = result["outputPath"].as_str().map(PathBuf::from) {
+        ctx.accounts
+            .downloads
+            .offer(
+                ctx,
+                &bundle,
+                crate::downloads::Source::SavedFile(&path),
+                path.file_name().and_then(|name| name.to_str()),
+                crate::downloads::content_type_for(&path),
+                &call.name,
+            )
+            .await?
+            .add_to(&mut result);
     }
     Ok(text_result(&result))
 }

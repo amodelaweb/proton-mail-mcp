@@ -30,7 +30,7 @@ impl From<&ProtonMailConfig> for ServerStateConfig {
 }
 
 // The folder the server saves attachments to when no download directory is set: nothing else lives in it.
-const ATTACHMENTS_FOLDER: &str = "attachments";
+pub const ATTACHMENTS_FOLDER: &str = "attachments";
 
 /// `path.resolve`: absolute, with "." and ".." taken out lexically.
 fn resolve(path: &Path) -> PathBuf {

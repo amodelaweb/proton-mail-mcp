@@ -10,6 +10,7 @@ pub mod account_manager;
 pub mod context;
 pub mod definitions;
 pub mod dispatch;
+pub mod downloads;
 pub mod embedding;
 pub mod error;
 pub mod merge;

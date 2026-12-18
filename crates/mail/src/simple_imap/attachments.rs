@@ -7,11 +7,9 @@ use std::time::{Duration, Instant};
 use base64::Engine;
 use chrono::{DateTime, Utc};
 use futures::Stream;
-use pmb_core::helpers::MessageStructure;
 use pmb_core::helpers::{
-    create_email_id, decode_attachment_text, extract_attachments, is_path_inside,
-    is_text_like_mime_type, parse_email_id, preview_text, sanitize_file_name, strip_html_to_text,
-    summarize_calendar_text,
+    create_email_id, decode_attachment_text, is_path_inside, is_text_like_mime_type,
+    parse_email_id, preview_text, sanitize_file_name, strip_html_to_text, summarize_calendar_text,
 };
 use pmb_core::logger::logger;
 use pmb_core::mail_print::{PrintableMessage, render_printable_html};
@@ -26,15 +24,13 @@ use pmb_extract::office_text::{
 };
 use pmb_extract::pdf_text::{
     DEFAULT_PDF_MAX_MB, DEFAULT_PDF_MAX_PAGES, PdfTextOptions, PdfTextResult, extract_pdf_text,
-    format_pdf_pages, looks_like_pdf,
+    format_pdf_page_range, format_pdf_pages, looks_like_pdf,
 };
 use serde::Serialize;
 use serde_json::json;
 
 use super::SimpleImapService;
-use super::messages::{
-    EmailPage, FETCH_SUMMARY, header_search, map_parsed_attachments, parse_source,
-};
+use super::messages::{EmailPage, header_search, map_parsed_attachments, parse_source};
 use super::parse::{ParsedAttachment, ParsedMail};
 use super::pure::*;
 use crate::error::{MailError, Result};
@@ -106,6 +102,9 @@ pub struct ForwardAttachment {
 #[serde(rename_all = "camelCase")]
 pub struct PdfInfo {
     pub total_pages: usize,
+    /// The pages this answer holds, 1-based and inclusive; a later call continues at `to_page + 1`.
+    pub from_page: usize,
+    pub to_page: usize,
     pub extracted_pages: usize,
     pub omitted_pages: usize,
     pub truncated: bool,
@@ -113,6 +112,14 @@ pub struct PdfInfo {
     pub ocr_pages: Option<usize>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub ocr_error: Option<String>,
+}
+
+/// The PDF pages get_attachment_text reads, 1-based and inclusive. `from` 0 or 1: the first page; `to` None: as many
+/// as PROTONMAIL_PDF_MAX_PAGES allows.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct PageRange {
+    pub from: usize,
+    pub to: Option<usize>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -387,10 +394,6 @@ impl SimpleImapService {
         include_base64: bool,
         for_save: bool,
     ) -> Result<AttachmentContentResult> {
-        if !for_save {
-            self.assert_attachment_within_inline_limit(email_id, attachment_id)
-                .await?;
-        }
         let attachment = self.get_parsed_attachment(email_id, attachment_id).await?;
         Ok(AttachmentContentResult {
             email_id: email_id.to_owned(),
@@ -412,6 +415,17 @@ impl SimpleImapService {
         &self,
         email_id: &str,
         attachment_id: &str,
+    ) -> Result<AttachmentTextResult> {
+        self.get_attachment_text_pages(email_id, attachment_id, PageRange::default())
+            .await
+    }
+
+    /// [`Self::get_attachment_text`] for the PDF pages in `pages`; other formats ignore it.
+    pub async fn get_attachment_text_pages(
+        &self,
+        email_id: &str,
+        attachment_id: &str,
+        pages: PageRange,
     ) -> Result<AttachmentTextResult> {
         let attachment = self.get_parsed_attachment(email_id, attachment_id).await?;
         let has_content = !attachment.content.is_empty();
@@ -437,7 +451,7 @@ impl SimpleImapService {
         };
         if has_content && looks_like_pdf(&attachment.content, content_type.as_deref(), filename) {
             let (text, pdf) = self
-                .extract_pdf_attachment_text(&attachment.content, attachment_id)
+                .extract_pdf_attachment_text(&attachment.content, attachment_id, pages)
                 .await?;
             result.text = Some(text);
             result.pdf = Some(pdf);
@@ -518,6 +532,7 @@ impl SimpleImapService {
         &self,
         content: &[u8],
         attachment_id: &str,
+        pages: PageRange,
     ) -> Result<(String, PdfInfo)> {
         let max_mb = self
             .config
@@ -526,7 +541,7 @@ impl SimpleImapService {
             .map_or(DEFAULT_PDF_MAX_MB, u64::from);
         if content.len() as u64 > max_mb * 1024 * 1024 {
             return Err(MailError::failed(format!(
-                "Cannot extract text from attachment {attachment_id}: the PDF is {:.1} MB, above the {max_mb} MB limit for PDF text extraction (PROTONMAIL_PDF_MAX_MB). Use save_attachment instead.",
+                "Cannot extract text from attachment {attachment_id}: the PDF is {:.1} MB, above the {max_mb} MB limit for PDF text extraction (PROTONMAIL_PDF_MAX_MB): every call reads the whole file, whatever its pages. Get the file itself with get_attachment_content (asFile: true, or its downloadUrl).",
                 content.len() as f64 / (1024.0 * 1024.0)
             )));
         }
@@ -535,12 +550,21 @@ impl SimpleImapService {
             .runtime
             .pdf_max_pages
             .map_or(DEFAULT_PDF_MAX_PAGES, |p| p as usize);
+        let first_page = pages.from.max(1) - 1;
+        // The per-call cap bounds the range; a toPage narrows it further.
+        let read_pages = pages
+            .to
+            .map_or(max_pages, |to| {
+                (to + 1).saturating_sub(pages.from.max(1)).min(max_pages)
+            })
+            .max(1);
         let ocr_command = self.ocr_command();
         let ocr = self.ocr_enabled();
         let result = extract_pdf_text(
             content,
             PdfTextOptions {
-                max_pages: Some(max_pages),
+                first_page,
+                max_pages: Some(read_pages),
                 timeout: None,
                 ocr_pages: if ocr {
                     pmb_extract::ocr::OCR_MAX_PDF_PAGES
@@ -551,6 +575,9 @@ impl SimpleImapService {
         )
         .await
         .map_err(|error| {
+            if error.reason == pmb_extract::pdf_text::PdfTextErrorReason::OutOfRange {
+                return MailError::failed(error.message);
+            }
             MailError::failed(format!(
                 "Cannot extract text from attachment {attachment_id}: {} Use get_attachment_content or save_attachment instead.",
                 error.message
@@ -558,6 +585,8 @@ impl SimpleImapService {
         })?;
         let mut pdf = PdfInfo {
             total_pages: result.total_pages,
+            from_page: result.first_page + 1,
+            to_page: result.first_page + result.extracted_pages,
             extracted_pages: result.extracted_pages,
             omitted_pages: result.omitted_pages,
             truncated: result.truncated,
@@ -577,7 +606,9 @@ impl SimpleImapService {
         for image in &images {
             match pmb_extract::ocr::ocr_image(ocr_command.as_deref(), &image.png, ".png").await {
                 Ok(ocr) => {
-                    if let Some(slot) = page_texts.get_mut(image.page.saturating_sub(1)) {
+                    if let Some(slot) =
+                        page_texts.get_mut(image.page.saturating_sub(1 + result.first_page))
+                    {
                         *slot = ocr.text;
                     }
                 }
@@ -601,7 +632,12 @@ impl SimpleImapService {
         }
         pdf.ocr_pages = Some(images.len());
         Ok((
-            format_pdf_pages(&page_texts, result.total_pages, max_pages),
+            format_pdf_page_range(
+                &page_texts,
+                result.first_page,
+                result.total_pages,
+                read_pages,
+            ),
             pdf,
         ))
     }
@@ -675,6 +711,7 @@ impl SimpleImapService {
                 max_pages: Some(1),
                 timeout: Some(Duration::from_millis(INDEX_PDF_TIMEOUT_MS)),
                 ocr_pages: 0,
+                first_page: 0,
             },
         )
         .await
@@ -724,6 +761,7 @@ impl SimpleImapService {
                         } else {
                             0
                         },
+                        first_page: 0,
                     },
                 )
                 .await
@@ -798,44 +836,6 @@ impl SimpleImapService {
             .iter()
             .any(|t| !t.trim().is_empty())
             .then(|| format_pdf_pages(&page_texts, pdf.total_pages, max_pages))
-    }
-
-    async fn assert_attachment_within_inline_limit(
-        &self,
-        email_id: &str,
-        attachment_id: &str,
-    ) -> Result<()> {
-        let id = parse_email_id(email_id)?;
-        let estimated = {
-            let mut mailbox = self.with_mailbox(&id.folder, true).await?;
-            let message = mailbox
-                .fetch_one(id.uid, FETCH_SUMMARY)
-                .await?
-                .ok_or_else(|| MailError::failed(format!("Email not found for id {email_id}")))?;
-            let found = extract_attachments(message.body_structure.as_ref())
-                .into_iter()
-                .find(|c| {
-                    [
-                        c.id.as_deref(),
-                        c.part.as_deref(),
-                        c.filename.as_deref(),
-                        c.checksum.as_deref(),
-                    ]
-                    .contains(&Some(attachment_id))
-                });
-            found
-                .and_then(|a| a.size)
-                .or_else(|| find_estimated_size(message.body_structure.as_ref(), attachment_id))
-        };
-        let max_inline = self.config.runtime.max_inline_bytes * 1024;
-        if let Some(size) = estimated
-            && size as f64 > max_inline as f64 * 1.5
-        {
-            return Err(MailError::failed(format!(
-                "Attachment too large for inline delivery (estimated {size} bytes). Use saveTo parameter."
-            )));
-        }
-        Ok(())
     }
 
     pub async fn save_attachment(
@@ -945,35 +945,23 @@ impl SimpleImapService {
         })
     }
 
+    /// Where saves and exports may write ([`pmb_core::types::ProtonMailConfig::download_dir`]), absolute.
+    fn download_dir(&self) -> PathBuf {
+        resolve_path(&self.config.download_dir())
+    }
+
     /// A relative path is relative to the download directory, not to wherever the server runs.
     fn resolve_output_path(&self, output: &str) -> String {
-        match self
-            .config
-            .runtime
-            .allow_file_download_dir
-            .as_deref()
-            .map(str::trim)
-            .filter(|d| !d.is_empty())
-        {
-            Some(allowed) if !Path::new(output).is_absolute() => {
-                text(&resolve_path(Path::new(allowed)).join(output))
-            }
-            _ => output.to_owned(),
+        if Path::new(output).is_absolute() {
+            output.to_owned()
+        } else {
+            text(&self.download_dir().join(output))
         }
     }
 
-    /// Where a save without a path goes: the download directory, else the data directory's attachments folder.
+    /// Where a save without a path goes: the download directory.
     fn default_attachment_dir(&self) -> PathBuf {
-        match self
-            .config
-            .runtime
-            .allow_file_download_dir
-            .as_deref()
-            .filter(|d| !d.is_empty())
-        {
-            Some(allowed) => resolve_path(Path::new(allowed)),
-            None => Path::new(&self.config.data_dir).join("attachments"),
-        }
+        self.download_dir()
     }
 
     fn write_attachment_to_path(
@@ -1039,21 +1027,8 @@ impl SimpleImapService {
 
     /// The real path a save may write to: inside the download directory, never inside the server's own state.
     fn guard_attachment_output_path(&self, output: &Path) -> Result<PathBuf> {
-        let allow_dir = self
-            .config
-            .runtime
-            .allow_file_download_dir
-            .clone()
-            .or_else(|| std::env::var("PROTONMAIL_ALLOW_FILE_DOWNLOAD_DIR").ok())
-            .map(|d| d.trim().to_owned())
-            .filter(|d| !d.is_empty())
-            .ok_or_else(|| {
-                MailError::failed(
-                    "outputPath requires PROTONMAIL_ALLOW_FILE_DOWNLOAD_DIR to be configured.",
-                )
-            })?;
         let target = resolve_path(output);
-        let allowed = resolve_path(Path::new(&allow_dir));
+        let allowed = self.download_dir();
         // The download directory itself may be created (after the user deleted it).
         make_private_dir(&allowed).map_err(io_error)?;
         let allowed_real = std::fs::canonicalize(&allowed).map_err(io_error)?;
@@ -1543,23 +1518,4 @@ fn write_unique(directory: &Path, filename: &str, content: &[u8]) -> Result<Path
             Err(error) => return Err(io_error(error)),
         }
     }
-}
-
-fn find_estimated_size(structure: Option<&MessageStructure>, attachment_id: &str) -> Option<u64> {
-    let node = structure?;
-    let filename = node
-        .disposition_parameters
-        .get("filename")
-        .or_else(|| node.parameters.get("name"))
-        .or_else(|| node.parameters.get("filename"));
-    if (node.part.as_deref() == Some(attachment_id)
-        || node.id.as_deref() == Some(attachment_id)
-        || filename.map(String::as_str) == Some(attachment_id))
-        && node.size.is_some()
-    {
-        return node.size;
-    }
-    node.child_nodes
-        .iter()
-        .find_map(|child| find_estimated_size(Some(child), attachment_id))
 }

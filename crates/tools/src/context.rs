@@ -18,6 +18,7 @@ use serde_json::{Map, Value, json};
 use crate::account_manager::AccountManager;
 use crate::audit::with_audit;
 use crate::delegation::Delegation;
+use crate::downloads::DownloadIssuer;
 use crate::embedding::EmbeddingRegistry;
 use crate::error::{ToolError, ToolResult};
 use crate::results::text_result;
@@ -42,6 +43,8 @@ pub struct ToolContext {
     pub delegation: Arc<Delegation>,
     /// The semantic-search service of each account index (PROTONMAIL_EMBEDDINGS_URL).
     pub embeddings: EmbeddingRegistry,
+    /// Set by the HTTP server: local download links are served by it, as the request's subject.
+    pub links: Option<DownloadIssuer>,
 }
 
 impl std::fmt::Debug for ToolContext {
@@ -80,6 +83,7 @@ impl ToolContext {
             taint,
             untrusted,
             embeddings: EmbeddingRegistry::default(),
+            links: None,
         }
     }
 

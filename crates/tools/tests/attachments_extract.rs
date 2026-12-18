@@ -17,7 +17,7 @@ use std::time::Instant;
 use base64::Engine;
 use chrono::{TimeZone, Utc};
 use common::{CERTIFICATE, account, config, runtime};
-use extract_fixtures::{build_docx, build_xlsx};
+use extract_fixtures::{build_docx, build_pdf, build_xlsx};
 use pmb_core::types::ProtonRuntimeConfig;
 use pmb_mail::testing::fake_bridge::{
     FakeBridge, FakeBridgeOptions, FakeFolder, FakeMessage, message_from_source,
@@ -82,6 +82,7 @@ impl Session {
                 // as the reference's deflated fixture does; the XLSX reader decodes it.
                 &build_xlsx("Costs", "Zebra&#99;ornfield", 42),
             ),
+            message_with_attachment(3, "Manual", "long.pdf", "application/pdf", &long_pdf()),
         ];
         let bridge = FakeBridge::start(FakeBridgeOptions {
             accounts: vec![("owner@example.com".into(), "secret".into())],
@@ -209,6 +210,86 @@ async fn without_the_setting_the_index_keeps_only_what_it_indexed_before() {
     assert!(session.subjects("zebracornfield").await.is_empty());
 }
 
+/// A 120-page PDF: more than PROTONMAIL_PDF_MAX_PAGES (50) reads in one call.
+fn long_pdf() -> Vec<u8> {
+    let texts: Vec<String> = (1..=120)
+        .map(|page| format!("Chapter text {page}"))
+        .collect();
+    let pages: Vec<&str> = texts.iter().map(String::as_str).collect();
+    build_pdf(&pages, false)
+}
+
+async fn a_long_pdf_is_read_whole_in_pages() {
+    let session = Session::start(|_| {}).await;
+    let email_id = pmb_core::helpers::create_email_id("INBOX", 3, Some("1"));
+    let read = |from: Option<u64>, to: Option<u64>| {
+        let mut args = json!({ "emailId": email_id, "attachmentId": "long.pdf" });
+        if let Some(from) = from {
+            args["fromPage"] = json!(from);
+        }
+        if let Some(to) = to {
+            args["toPage"] = json!(to);
+        }
+        session.call("get_attachment_text", args)
+    };
+    let mut seen = Vec::new();
+    let mut next = Some(1);
+    while let Some(from) = next {
+        let answer = read((from > 1).then_some(from), None).await;
+        assert!(!answer.error, "{}", answer.text);
+        let body = answer.json.unwrap();
+        let pdf = &body["pdf"];
+        assert_eq!(pdf["totalPages"], 120);
+        assert_eq!(pdf["fromPage"], from);
+        let to = pdf["toPage"].as_u64().unwrap();
+        assert_eq!(to, (from + 49).min(120));
+        let text = body["text"].as_str().unwrap();
+        for page in from..=to {
+            assert!(
+                text.contains(&format!("--- Page {page} of 120 ---\nChapter text {page}")),
+                "page {page}"
+            );
+            seen.push(page);
+        }
+        next = if to < 120 {
+            assert!(
+                text.ends_with(&format!("Continue with fromPage={}. ---", to + 1)),
+                "{}",
+                &text[text.len() - 200..]
+            );
+            Some(to + 1)
+        } else {
+            assert!(
+                !text.contains("Continue with"),
+                "the last range says nothing is left"
+            );
+            None
+        };
+    }
+    assert_eq!(
+        seen,
+        (1..=120).collect::<Vec<_>>(),
+        "every page once, across three calls"
+    );
+    let narrow = read(Some(10), Some(12)).await.json.unwrap();
+    assert_eq!(
+        (
+            narrow["pdf"]["fromPage"].as_u64(),
+            narrow["pdf"]["toPage"].as_u64()
+        ),
+        (Some(10), Some(12))
+    );
+    assert!(!narrow["text"].as_str().unwrap().contains("Chapter text 13"));
+    let past = read(Some(121), None).await;
+    assert!(past.error);
+    assert_eq!(
+        past.text,
+        "The PDF has 120 pages; page 121 is past the end."
+    );
+    let backwards = read(Some(5), Some(4)).await;
+    assert_eq!(backwards.text, "toPage must not be before fromPage.");
+}
+
 type Test = fn() -> Pin<Box<dyn Future<Output = ()>>>;
 
 macro_rules! tests {
@@ -226,6 +307,7 @@ fn main() {
         a_docx_that_tries_to_steer_an_ai_is_flagged_and_arms_the_confirmation_gate,
         with_index_attachments_the_text_inside_an_xlsx_is_found,
         without_the_setting_the_index_keeps_only_what_it_indexed_before,
+        a_long_pdf_is_read_whole_in_pages,
     ];
     let filter: Vec<String> = std::env::args()
         .skip(1)

@@ -28,7 +28,8 @@ Claude ──HTTPS──▶ reverse proxy ──▶ proton-mail-mcp mcp --http �
    ```
 
 4. **Proxy** these paths on `mail.example.com:443` to `127.0.0.1:8787`, keeping the path and `Host` unchanged:
-   `/mcp`, `/.well-known/oauth-protected-resource`, `/.well-known/oauth-protected-resource/mcp`.
+   `/mcp`, `/.well-known/oauth-protected-resource`, `/.well-known/oauth-protected-resource/mcp`, and `/files/` (download
+   links) below the public URL's directory.
 5. **Add the connector in Claude:** *Customize › Connectors › Add custom connector* (Team/Enterprise: an owner adds
    it under *Organization settings › Connectors*).
    - URL: exactly `PROTONMAIL_PUBLIC_URL`.
@@ -165,7 +166,7 @@ needs an authenticated request, which Claude does not send.
 | `403` with an `Origin` header | A browser origin not listed in `PROTONMAIL_HTTP_ALLOWED_ORIGINS` |
 | `404` | Session ended or the token changed user or shrank; the client opens a new session |
 | Approval prompts never appear | The client uses a session revision and shows no elicitation (Claude's chats show prompts only on 2026-07-28), or declares no elicitation. `PROTONMAIL_APPROVAL=require` then refuses sends; use `assisted` and let Claude ask in the chat |
-| Connector can't reach the server | Port must be 443 and public; check the proxy forwards all three paths (five with URL-only setup) |
+| Connector can't reach the server | Port must be 443 and public; check the proxy forwards all four paths (six with URL-only setup) |
 | Claude asks for a client ID | `PROTONMAIL_OAUTH_CLIENT_ID` is not set, or `/.well-known/oauth-authorization-server` is not proxied |
 | URL-only setup: `503` on `/.well-known/oauth-authorization-server` | The IdP's discovery document could not be loaded or names no authorization or token endpoint |
 
@@ -180,6 +181,24 @@ needs an authenticated request, which Claude does not send.
 - Mail can carry prompt injections; taint checks, approvals and `PROTONMAIL_RESTRICT_OUTBOUND_TO_SELF` apply per
   session, or per user on 2026-07-28. Every write is in the audit log; the server log records each session's user and
   mode.
+- Attachments and exports reach a remote client as download links, never as files on the server's disk. A link is a
+  bearer capability: whoever holds it gets that one file within 10 minutes, without a token. Treat it like a password
+  and don't paste it anywhere shared. Every link created, and every local link fetched, is in the audit log
+  (`download_link_created`, `download_link`) with the user who asked.
+
+### Download links and the store
+
+`PROTONMAIL_DOWNLOAD_STORE` picks where a link's file lives:
+
+| Store | Link | Settings |
+|---|---|---|
+| `local` (default) | `<public URL's directory>/files/<token>`, served by this server: single use | `PROTONMAIL_DOWNLOAD_DIR` (default `<data dir>/attachments`) |
+| `s3` | A presigned S3 GET URL: any number of fetches until it expires | `PROTONMAIL_S3_ENDPOINT`, `_BUCKET`, `_REGION` (default `us-east-1`), `_PREFIX`, `_ACCESS_KEY_ID`, `_SECRET_ACCESS_KEY` (or `_FILE`/`_COMMAND`), `_PATH_STYLE` (`true` for MinIO, Garage or an IP address) |
+
+With `s3`, the access key needs `s3:PutObject`, `s3:GetObject`, `s3:ListBucket` and `s3:DeleteObject` on
+`<prefix>download-links/*` only. The server deletes those objects 10 minutes after upload (a sweep every minute and at
+start). Add a bucket lifecycle rule as a backstop for objects left by a server that stopped for good, for example
+expiring `<prefix>download-links/` after 1 day. The URL carries only S3's own signature, never the secret.
 
 ## Protocol details
 
@@ -220,5 +239,17 @@ For client authors and debugging. Background: `research/remote-mcp-oauth.md`.
   implements are in `capabilities.extensions`.
 - **Step-up:** on a session, after an approval prompt has already been shown, a scope refusal comes as a JSON-RPC
   error naming the scopes, since the HTTP status was already sent.
+- **Download links:** get_attachment_content (over the inline limit, or with `download: true`), save_attachment(s)
+  and export_email answer with `downloadUrl`, `expiresAt`, `filename`, `contentType` and `size`. With the local store
+  the URL is the public URL's directory plus `files/<token>` (`https://mail.example.com/files/…` for
+  `https://mail.example.com/mcp`). The token is 256 random bits, kept in memory only, valid for one `GET` within 10
+  minutes (`DOWNLOAD_LINK_TTL`), and fixed to one file of one account by the user whose token asked for it. A `GET`
+  needs no `Authorization` header (an agent's browser cannot send one); one that carries a bearer must be that user's,
+  and a mismatch does not use the link up. Unknown, used, expired, malformed and foreign tokens all get the same
+  `404`, and `/files/` lists nothing. The file is streamed with its `Content-Length`, `Content-Disposition:
+  attachment` with a sanitized file name, `X-Content-Type-Options: nosniff`, `Content-Security-Policy: sandbox`,
+  `Cache-Control: no-store` and `Referrer-Policy: no-referrer`; no `Range`. Links do not survive a restart. Base64 in a
+  reply stays limited to `PROTONMAIL_MAX_INLINE_KB`; `asFile: true` returns the file as an embedded resource up to
+  24 MB, and `resources/read` of `protonmail://attachment/…` returns the whole blob.
 - **Host and Origin:** `Host` must be the public host, the listen address or loopback. A request with an `Origin` other
   than the public URL's own or a listed one gets `403`. Non-browser clients send no `Origin`.

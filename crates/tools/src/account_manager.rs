@@ -538,6 +538,8 @@ pub enum AccountManagerError {
         "Duplicate account slug \"{slug}\" (from address \"{address}\") — configured account addresses must be unique."
     )]
     DuplicateSlug { slug: String, address: String },
+    #[error("{0}")]
+    DownloadStore(String),
 }
 
 /// Owns one [`AccountBundle`] per configured account (`config.accounts[0]` is the primary) and resolves the
@@ -546,6 +548,8 @@ pub enum AccountManagerError {
 pub struct AccountManager {
     /// In configuration order.
     bundles: Vec<Arc<AccountBundle>>,
+    /// Where download links keep their files (PROTONMAIL_DOWNLOAD_STORE), shared by every session.
+    pub downloads: Arc<crate::downloads::DownloadStore>,
 }
 
 impl AccountManager {
@@ -607,7 +611,12 @@ impl AccountManager {
                     .boxed()
                 }));
         }
-        Ok(Self { bundles })
+        let downloads = crate::downloads::DownloadStore::new(&config.runtime.download_store)
+            .map_err(AccountManagerError::DownloadStore)?;
+        Ok(Self {
+            bundles,
+            downloads: Arc::new(downloads),
+        })
     }
 
     pub fn primary(&self) -> &Arc<AccountBundle> {
@@ -673,11 +682,18 @@ impl AccountManager {
             });
             bundle.snooze.start();
         }
+        self.downloads.start_sweeping(
+            self.bundles
+                .iter()
+                .map(|bundle| bundle.config.download_dir())
+                .collect(),
+        );
     }
 
     /// `stopAllAccounts`: stops every account's timers, then closes connections, waiting at most `timeout` for the
     /// closing (a Bridge that never answers LOGOUT must not hold the process up).
     pub async fn stop_all(&self, timeout: std::time::Duration) {
+        self.downloads.stop();
         for bundle in &self.bundles {
             bundle.background_sync.stop();
             bundle.delivery_queue.stop();

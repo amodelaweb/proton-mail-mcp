@@ -18,9 +18,9 @@ use crate::js::js_parse_int;
 use crate::logger::logger;
 use crate::tls::{is_local_bridge_host, parse_host_list};
 use crate::types::{
-    AccountConfig, ApprovalMode, EmailAction, EmbeddingsConfig, HttpServerConfig, ModeSource,
-    OAuthResourceConfig, OAuthScopes, ProtonConnectionConfig, ProtonMailConfig,
-    ProtonRuntimeConfig, SafetyMode,
+    AccountConfig, ApprovalMode, DownloadStoreConfig, EmailAction, EmbeddingsConfig,
+    HttpServerConfig, ModeSource, OAuthResourceConfig, OAuthScopes, ProtonConnectionConfig,
+    ProtonMailConfig, ProtonRuntimeConfig, S3StoreConfig, SafetyMode,
 };
 
 /// Where variables come from.
@@ -112,6 +112,50 @@ pub fn read_env_value(env: &impl EnvSource, name: &str) -> Result<Option<String>
     std::fs::read_to_string(&path)
         .map(|text| Some(text.trim().to_owned()))
         .map_err(|error| invalid(format!("{error}, open '{path}'")))
+}
+
+/// PROTONMAIL_DOWNLOAD_STORE (`local`, the default, or `s3`) and, for `s3`, PROTONMAIL_S3_*.
+fn parse_download_store(env: &impl EnvSource) -> Result<DownloadStoreConfig, ConfigError> {
+    let kind = trimmed(env, "PROTONMAIL_DOWNLOAD_STORE")
+        .filter(|v| !unset(v))
+        .map(|v| v.to_ascii_lowercase());
+    match kind.as_deref() {
+        None | Some("local") => return Ok(DownloadStoreConfig::Local),
+        Some("s3") => {}
+        Some(other) => {
+            return Err(invalid(format!(
+                "PROTONMAIL_DOWNLOAD_STORE must be local or s3, not {other}."
+            )));
+        }
+    }
+    let required = |name: &str| {
+        trimmed(env, name)
+            .filter(|v| !unset(v))
+            .ok_or_else(|| invalid(format!("PROTONMAIL_DOWNLOAD_STORE=s3 needs {name}.")))
+    };
+    let endpoint = required("PROTONMAIL_S3_ENDPOINT")?;
+    if !(endpoint.starts_with("https://") || endpoint.starts_with("http://")) {
+        return Err(invalid(
+            "PROTONMAIL_S3_ENDPOINT must be an http(s) URL, such as https://s3.eu-west-1.amazonaws.com.",
+        ));
+    }
+    let secret_access_key = read_env_value(env, "PROTONMAIL_S3_SECRET_ACCESS_KEY")?
+        .ok_or_else(|| {
+            invalid("PROTONMAIL_DOWNLOAD_STORE=s3 needs PROTONMAIL_S3_SECRET_ACCESS_KEY (or its _FILE or _COMMAND).")
+        })?;
+    Ok(DownloadStoreConfig::S3(S3StoreConfig {
+        endpoint,
+        bucket: required("PROTONMAIL_S3_BUCKET")?,
+        region: trimmed(env, "PROTONMAIL_S3_REGION")
+            .filter(|v| !unset(v))
+            .unwrap_or_else(|| "us-east-1".into()),
+        prefix: trimmed(env, "PROTONMAIL_S3_PREFIX")
+            .filter(|v| !unset(v))
+            .unwrap_or_default(),
+        access_key_id: required("PROTONMAIL_S3_ACCESS_KEY_ID")?,
+        secret_access_key,
+        path_style: parse_boolean_env(env, "PROTONMAIL_S3_PATH_STYLE", false)?,
+    }))
 }
 
 const TRUE_VALUES: [&str; 4] = ["1", "true", "yes", "on"];
@@ -647,8 +691,10 @@ pub fn build_config(env: &impl EnvSource) -> Result<ProtonMailConfig, ConfigErro
     let allow_empty_folder = parse_boolean_env(env, "PROTONMAIL_ALLOW_EMPTY_FOLDER", false)?;
     let restrict_outbound_to_self =
         parse_boolean_env(env, "PROTONMAIL_RESTRICT_OUTBOUND_TO_SELF", false)?;
-    let allow_file_download_dir =
-        trimmed(env, "PROTONMAIL_ALLOW_FILE_DOWNLOAD_DIR").filter(|v| !v.is_empty());
+    let allow_file_download_dir = trimmed(env, "PROTONMAIL_DOWNLOAD_DIR")
+        .filter(|v| !unset(v))
+        .or_else(|| trimmed(env, "PROTONMAIL_ALLOW_FILE_DOWNLOAD_DIR").filter(|v| !unset(v)));
+    let download_store = parse_download_store(env)?;
     let pdf_browser = trimmed(env, "PROTONMAIL_PDF_BROWSER").filter(|v| !unset(v));
     let imap_username = trimmed(env, "PROTONMAIL_IMAP_USERNAME")
         .filter(|v| !v.is_empty())
@@ -815,6 +861,7 @@ pub fn build_config(env: &impl EnvSource) -> Result<ProtonMailConfig, ConfigErro
         allow_empty_folder,
         restrict_outbound_to_self,
         allow_file_download_dir,
+        download_store,
         // In KB despite the historical name; PROTONMAIL_MAX_INLINE_KB is the clear spelling and wins.
         max_inline_bytes: parse_integer_env(
             env,
@@ -1125,6 +1172,67 @@ mod tests {
 
     fn build(pairs: &[(&str, &str)]) -> Result<ProtonMailConfig, ConfigError> {
         build_config(&env(pairs))
+    }
+
+    #[test]
+    fn the_download_dir_has_a_clearer_name_and_the_store_is_local_or_s3() {
+        let runtime = |pairs: &[(&str, &str)]| build(pairs).unwrap().runtime;
+        assert_eq!(runtime(&[]).allow_file_download_dir, None);
+        assert_eq!(
+            build(&[]).unwrap().download_dir(),
+            std::path::Path::new("/tmp/pmb-config-test/attachments")
+        );
+        assert_eq!(
+            runtime(&[("PROTONMAIL_ALLOW_FILE_DOWNLOAD_DIR", "/old")]).allow_file_download_dir,
+            Some("/old".into())
+        );
+        assert_eq!(
+            runtime(&[
+                ("PROTONMAIL_ALLOW_FILE_DOWNLOAD_DIR", "/old"),
+                ("PROTONMAIL_DOWNLOAD_DIR", "/new")
+            ])
+            .allow_file_download_dir,
+            Some("/new".into())
+        );
+        assert_eq!(runtime(&[]).download_store, DownloadStoreConfig::Local);
+        assert!(err(&[("PROTONMAIL_DOWNLOAD_STORE", "ftp")]).contains("must be local or s3"));
+        assert!(
+            err(&[("PROTONMAIL_DOWNLOAD_STORE", "s3")]).contains("needs PROTONMAIL_S3_ENDPOINT")
+        );
+        let dir = tempfile::tempdir().unwrap();
+        let secret = dir.path().join("secret");
+        std::fs::write(&secret, "s3-secret\n").unwrap();
+        let secret = secret.display().to_string();
+        let s3 = [
+            ("PROTONMAIL_DOWNLOAD_STORE", "S3"),
+            ("PROTONMAIL_S3_ENDPOINT", "http://127.0.0.1:9000"),
+            ("PROTONMAIL_S3_BUCKET", "mail"),
+            ("PROTONMAIL_S3_ACCESS_KEY_ID", "key"),
+            ("PROTONMAIL_S3_SECRET_ACCESS_KEY_FILE", secret.as_str()),
+            ("PROTONMAIL_S3_PATH_STYLE", "true"),
+        ];
+        let DownloadStoreConfig::S3(config) = runtime(&s3).download_store else {
+            panic!("s3");
+        };
+        assert_eq!(config.secret_access_key, "s3-secret");
+        assert_eq!(config.region, "us-east-1");
+        assert!(config.path_style);
+        assert!(!format!("{config:?}").contains("s3-secret"));
+        assert!(
+            !serde_json::to_string(&config)
+                .unwrap()
+                .contains("s3-secret")
+        );
+        let mut no_secret = s3.to_vec();
+        no_secret.retain(|(k, _)| !k.starts_with("PROTONMAIL_S3_SECRET"));
+        assert!(err(&no_secret).contains("PROTONMAIL_S3_SECRET_ACCESS_KEY"));
+        assert!(
+            err(&[
+                ("PROTONMAIL_DOWNLOAD_STORE", "s3"),
+                ("PROTONMAIL_S3_ENDPOINT", "s3.example.com")
+            ])
+            .contains("http(s) URL")
+        );
     }
 
     fn err(pairs: &[(&str, &str)]) -> String {

@@ -4768,7 +4768,7 @@
   },
   {
     "name": "get_attachment_content",
-    "description": "Fetch metadata for a specific email attachment and optionally return its base64-encoded content inline. Use when you need to read or process attachment data in-memory. Set includeBase64:false (default) to retrieve metadata only without loading the full payload. Prefer save_attachment to write the file to disk instead.",
+    "description": "Fetch an email attachment: its metadata, its text when it is text-like, and the file itself on request. To read an attachment, try get_attachment_text first: it is cheap. Use get_attachment_content with asFile: true when the layout matters (scans, forms, tables, images in a PDF): the file comes back as an embedded resource the model reads as a document. Use its downloadUrl to open the file in a browser or hand it to another tool. asFile returns the file whole up to 24 MB. includeBase64 puts the bytes in the reply text only up to PROTONMAIL_MAX_INLINE_KB (default 40); a larger attachment is not an error: base64 is left out and the result carries downloadUrl (a link valid until expiresAt: over HTTP a single-use URL that needs no token, or a presigned S3 URL with PROTONMAIL_DOWNLOAD_STORE=s3) or, on a local stdio server, downloadPath, with filename, contentType and size. download: true asks for that link at any size.",
     "annotations": {
       "readOnlyHint": false
     },
@@ -4790,12 +4790,22 @@
         },
         "asImage": {
           "type": "boolean",
-          "description": "For png, jpeg, gif and webp attachments: return the picture as MCP image content (which a vision-capable client shows to the model) instead of base64 text. Subject to the same inline size limit.",
+          "description": "For png, jpeg, gif and webp attachments: return the picture as MCP image content (which a vision-capable client shows to the model) instead of base64 text, up to the inline size limit; a larger picture comes as downloadUrl.",
+          "default": false
+        },
+        "asFile": {
+          "type": "boolean",
+          "description": "Return the attachment as an MCP embedded resource (uri, mimeType, base64 blob) after the metadata, up to 24 MB, with no inline limit: clients that take files give it to the model as a document (a PDF keeps its layout, scans and forms). Larger files come as downloadUrl; read their text with get_attachment_text.",
+          "default": false
+        },
+        "download": {
+          "type": "boolean",
+          "description": "Also return a download link (downloadUrl and expiresAt, or downloadPath locally), whatever the size.",
           "default": false
         },
         "saveTo": {
           "type": "string",
-          "description": "Relative path within PROTONMAIL_ALLOW_FILE_DOWNLOAD_DIR to save attachment to disk. Returns file path and size instead of inline base64. Requires env var to be set. A trailing / saves into that folder under the attachment's file name. Set PROTONMAIL_MAX_INLINE_KB (default 40) to configure the inline size threshold."
+          "description": "Relative path within the download directory (PROTONMAIL_DOWNLOAD_DIR, default <data dir>/attachments) to save the attachment to. Returns the file path, its size and a download link instead of inline base64. A trailing / saves into that folder under the attachment's file name."
         }
       },
       "required": [
@@ -4806,7 +4816,7 @@
   },
   {
     "name": "get_attachment_text",
-    "description": "Extract plain text from a text-like attachment (text/plain, text/csv, text/markdown, application/json, application/xml, text/html stripped of markup, text/calendar summarized), a PDF, or a Word, Excel or PowerPoint file (DOCX, XLSX with each sheet's name and its cells row by row, PPTX slide by slide), without dealing with base64 encoding. PDF text comes back page by page with a \"--- Page N of M ---\" marker before each page; a PDF is bounded by PROTONMAIL_PDF_MAX_MB (default 10) and PROTONMAIL_PDF_MAX_PAGES (default 50), and a longer one is cut off with a note saying how many pages are missing (the pdf field reports totalPages and omittedPages). Password-protected, damaged and scanned PDFs without a text layer fail with a plain explanation. Other text formats are not gated by the smaller inline-base64 size limit that get_attachment_content uses — bounded separately at 512KB of raw content. When PROTONMAIL_OCR_COMMAND is set (e.g. tesseract), images and PDF pages without a text layer are read by OCR; otherwise images fail. Fails clearly for other non-text formats — use get_attachment_content or save_attachment for those.",
+    "description": "Extract plain text from a text-like attachment (text/plain, text/csv, text/markdown, application/json, application/xml, text/html stripped of markup, text/calendar summarized), a PDF, or a Word, Excel or PowerPoint file (DOCX, XLSX with each sheet's name and its cells row by row, PPTX slide by slide), without dealing with base64 encoding. The cheapest way to read an attachment: try it first, and use get_attachment_content with asFile: true when the layout matters or there is no text. PDF text comes back page by page with a \"--- Page N of M ---\" marker before each page, at most PROTONMAIL_PDF_MAX_PAGES (default 50) pages per call: the pdf field reports totalPages and the fromPage-toPage range returned, and a note at the end says which pages are left and the fromPage to continue with, so a long PDF is read whole across calls. A PDF over PROTONMAIL_PDF_MAX_MB (default 10) is not read as text: get it with asFile or its link. Password-protected, damaged and scanned PDFs without a text layer fail with a plain explanation. Other text formats are not gated by the smaller inline-base64 size limit that get_attachment_content uses — bounded separately at 512KB of raw content. When PROTONMAIL_OCR_COMMAND is set (e.g. tesseract), images and PDF pages without a text layer are read by OCR; otherwise images fail. Fails clearly for other non-text formats — use get_attachment_content for those.",
     "annotations": {
       "readOnlyHint": true
     },
@@ -4820,6 +4830,17 @@
         "attachmentId": {
           "type": "string",
           "description": "Stable attachment id returned by list_attachments."
+        },
+        "fromPage": {
+          "type": "integer",
+          "minimum": 1,
+          "default": 1,
+          "description": "PDF only: the first page to read (1-based)."
+        },
+        "toPage": {
+          "type": "integer",
+          "minimum": 1,
+          "description": "PDF only: the last page to read; at most PROTONMAIL_PDF_MAX_PAGES pages are read per call."
         }
       },
       "required": [
@@ -4830,7 +4851,7 @@
   },
   {
     "name": "save_attachments",
-    "description": "Save all qualifying attachments from an email to a directory on disk, with optional filename substring or content-type filters. Use to batch-download attachments from a single email. Returns the list of written file paths. Prefer save_attachment when you need to save one specific attachment by its attachmentId.",
+    "description": "Save all qualifying attachments from an email to a directory on disk, with optional filename substring or content-type filters. Use to batch-download attachments from a single email. Returns the list of written file paths. Prefer save_attachment when you need to save one specific attachment by its attachmentId. Files go to the download directory (PROTONMAIL_DOWNLOAD_DIR, default <data dir>/attachments); outputPath, relative or absolute, must be inside it. Each saved file also comes with downloadUrl (a link valid until expiresAt: over HTTP a single-use URL that needs no token, or a presigned S3 URL with PROTONMAIL_DOWNLOAD_STORE=s3) or, on a local stdio server, downloadPath, with filename, contentType and size, so a remote client can fetch it.",
     "annotations": {
       "destructiveHint": false
     },
@@ -4866,7 +4887,7 @@
   },
   {
     "name": "save_attachment",
-    "description": "Save a single email attachment to disk by its attachmentId and return the written file path. Use when you have a specific attachmentId from list_attachments and want to write that file. Prefer save_attachments to save all or filtered attachments from an email without needing individual attachment IDs.",
+    "description": "Save a single email attachment to disk by its attachmentId and return the written file path. Use when you have a specific attachmentId from list_attachments and want to write that file. Prefer save_attachments to save all or filtered attachments from an email without needing individual attachment IDs. Files go to the download directory (PROTONMAIL_DOWNLOAD_DIR, default <data dir>/attachments); outputPath, relative or absolute, must be inside it. Each saved file also comes with downloadUrl (a link valid until expiresAt: over HTTP a single-use URL that needs no token, or a presigned S3 URL with PROTONMAIL_DOWNLOAD_STORE=s3) or, on a local stdio server, downloadPath, with filename, contentType and size, so a remote client can fetch it.",
     "annotations": {
       "destructiveHint": false
     },
@@ -4887,7 +4908,7 @@
         },
         "saveTo": {
           "type": "string",
-          "description": "Relative path within PROTONMAIL_ALLOW_FILE_DOWNLOAD_DIR to save attachment to disk. Returns file path and size instead of inline base64. Requires env var to be set. A trailing / saves into that folder under the attachment's file name. Set PROTONMAIL_MAX_INLINE_KB (default 40) to configure the inline size threshold."
+          "description": "Relative path within the download directory (PROTONMAIL_DOWNLOAD_DIR, default <data dir>/attachments) to save the attachment to. Returns the file path, its size and a download link instead of inline base64. A trailing / saves into that folder under the attachment's file name."
         }
       },
       "required": [
@@ -4898,7 +4919,7 @@
   },
   {
     "name": "export_email",
-    "description": "Save a message to disk: its full raw source (.eml, the default; for backup or migration), or a printable page (format html or pdf) with headers, body and attachment names, without scripts or remote content. thread: true puts the conversation, as the local index knows it, in one html/pdf: Spam, Trash and Drafts are left out (never the requested message), differing copies are all printed, at most 50 messages; the result's notes say what is missing. pdf needs Chrome, Chromium, Edge or Brave installed. outputPath requires PROTONMAIL_ALLOW_FILE_DOWNLOAD_DIR to be configured, same as save_attachment.",
+    "description": "Save a message to disk: its full raw source (.eml, the default; for backup or migration), or a printable page (format html or pdf) with headers, body and attachment names, without scripts or remote content. thread: true puts the conversation, as the local index knows it, in one html/pdf: Spam, Trash and Drafts are left out (never the requested message), differing copies are all printed, at most 50 messages; the result's notes say what is missing. pdf needs Chrome, Chromium, Edge or Brave installed. outputPath must be inside the download directory (PROTONMAIL_DOWNLOAD_DIR, default <data dir>/attachments), same as save_attachment; without it the file goes there too. The result also carries downloadUrl (a link valid until expiresAt: over HTTP a single-use URL that needs no token, or a presigned S3 URL with PROTONMAIL_DOWNLOAD_STORE=s3) or, on a local stdio server, downloadPath, with filename, contentType and size.",
     "annotations": {
       "destructiveHint": false
     },
