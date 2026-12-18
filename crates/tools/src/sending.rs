@@ -23,7 +23,7 @@ use pmb_core::runtime_policy::{
 };
 use pmb_core::types::{EmailAttachmentInput, EmailDetail, IcalEvent, Priority, SendEmailInput};
 use pmb_mail::simple_imap::SimpleImapService;
-use pmb_mail::smtp::{SendResult, apply_signature};
+use pmb_mail::smtp::{SendResult, apply_signature, new_message_id, send_outcome_is_unknown};
 use serde_json::{Map, Value, json};
 
 use crate::actions::verify_sent_copy;
@@ -139,15 +139,68 @@ pub(crate) async fn sent_copy_token(imap: &SimpleImapService, message_id: &str) 
     }
 }
 
-fn audited_send<'a>(
-    ctx: &'a ToolContext,
-    call: &'a Call,
-    bundle: &'a Bundle,
-    payload: &'a SendEmailInput,
-) -> impl Future<Output = ToolResult<SendResult>> + 'a {
-    with_audit(&ctx.primary().audit, &call.name, &call.args, async move {
-        Ok(bundle.smtp.send_email(payload).await?)
+/// What a send tool answers with: the send's result, or, when its outcome stayed unknown, the answer saying so.
+pub(crate) enum Sent {
+    Delivered(SendResult),
+    Unconfirmed(Value),
+}
+
+/// Sends with the audit. A send whose outcome is unknown (no reply in time, or the connection dropped after the
+/// message was handed over) is looked for in Sent by its Message-ID, made here before SMTP for that: found is the
+/// send's success, not found is reported as unconfirmed, never as a failure. Nothing is ever sent again (it could
+/// arrive twice). A refusal before the message was handed over stays an error: nothing went out.
+async fn audited_send(
+    ctx: &ToolContext,
+    call: &Call,
+    bundle: &Bundle,
+    payload: &SendEmailInput,
+) -> ToolResult<Sent> {
+    let mut payload = payload.clone();
+    let message_id = payload
+        .message_id
+        .get_or_insert_with(new_message_id)
+        .clone();
+    let sent = with_audit(&ctx.primary().audit, &call.name, &call.args, async {
+        Ok(bundle.smtp.send_email(&payload).await?)
     })
+    .await;
+    match sent {
+        Err(error) if error.as_mail().is_some_and(send_outcome_is_unknown) => {
+            Ok(check_unknown_send(&bundle.imap, &payload, message_id, &error).await)
+        }
+        sent => sent.map(Sent::Delivered),
+    }
+}
+
+/// The outcome of a send SMTP left unknown, from Sent (`verify_sent_copy`'s bounded poll).
+pub(crate) async fn check_unknown_send(
+    imap: &SimpleImapService,
+    payload: &SendEmailInput,
+    message_id: String,
+    error: &impl std::fmt::Display,
+) -> Sent {
+    if verify_sent_copy(imap, &message_id).await.found {
+        let accepted = payload
+            .to
+            .iter()
+            .chain(payload.cc.iter().flatten())
+            .chain(payload.bcc.iter().flatten())
+            .cloned()
+            .collect();
+        return Sent::Delivered(SendResult {
+            message_id,
+            accepted,
+            rejected: Vec::new(),
+            response: format!("Found in Sent after the server did not answer ({error})"),
+        });
+    }
+    Sent::Unconfirmed(text_result(&json!({
+        "sent": "unconfirmed",
+        "messageId": message_id,
+        "message": format!(
+            "Not confirmed: the server did not confirm the send ({error}) and the message is not in Sent yet. It may still arrive: check Sent for Message-ID {message_id} before sending again."
+        ),
+    })))
 }
 
 fn send_fields(result: &SendResult) -> [(&'static str, Value); 4] {
@@ -287,7 +340,10 @@ async fn send_email(ctx: &ToolContext, call: &Call) -> ToolResult {
             .await;
     }
 
-    let result = audited_send(ctx, call, &effective, &payload).await?;
+    let result = match audited_send(ctx, call, &effective, &payload).await? {
+        Sent::Delivered(result) => result,
+        Sent::Unconfirmed(answer) => return Ok(answer),
+    };
     let sent_copy = sent_copy_token(&effective.imap, &result.message_id).await;
     Ok(text_result(&object(
         send_fields(&result)
@@ -404,7 +460,10 @@ async fn unsubscribe_sender(ctx: &ToolContext, call: &Call) -> ToolResult {
         is_html: Some(false),
         ..SendEmailInput::default()
     };
-    let result = audited_send(ctx, call, &bundle, &payload).await?;
+    let result = match audited_send(ctx, call, &bundle, &payload).await? {
+        Sent::Delivered(result) => result,
+        Sent::Unconfirmed(answer) => return Ok(answer),
+    };
     Ok(text_result(&json!({
         "emailId": ctx.prefixed_id_for(&bundle, &detail.summary.id),
         "unsubscribedVia": mailto,
@@ -622,7 +681,10 @@ async fn reply(ctx: &ToolContext, call: &Call, all: bool) -> ToolResult {
             )
             .await;
     }
-    let result = audited_send(ctx, call, &send_bundle, &payload).await?;
+    let result = match audited_send(ctx, call, &send_bundle, &payload).await? {
+        Sent::Delivered(result) => result,
+        Sent::Unconfirmed(answer) => return Ok(answer),
+    };
     let sent_copy = sent_copy_token(&send_bundle.imap, &result.message_id).await;
     let value = object(
         [
@@ -806,7 +868,10 @@ async fn respond_to_invite(ctx: &ToolContext, call: &Call) -> ToolResult {
             .queue_undo_send(&bundle, payload, undo_window, &call.name, args, extra)
             .await;
     }
-    let result = audited_send(ctx, call, &bundle, &payload).await?;
+    let result = match audited_send(ctx, call, &bundle, &payload).await? {
+        Sent::Delivered(result) => result,
+        Sent::Unconfirmed(answer) => return Ok(answer),
+    };
     let mut value = summary;
     value.insert("to".into(), json!(invite_to));
     value.insert("subject".into(), json!(reply.subject));
@@ -995,7 +1060,10 @@ async fn forward_email(ctx: &ToolContext, call: &Call) -> ToolResult {
             )
             .await;
     }
-    let result = audited_send(ctx, call, &send_bundle, &payload).await?;
+    let result = match audited_send(ctx, call, &send_bundle, &payload).await? {
+        Sent::Delivered(result) => result,
+        Sent::Unconfirmed(answer) => return Ok(answer),
+    };
     let sent_copy = sent_copy_token(&send_bundle.imap, &result.message_id).await;
     let value = object(
         [

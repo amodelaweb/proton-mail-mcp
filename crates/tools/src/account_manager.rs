@@ -337,6 +337,15 @@ fn build_account_bundle(account: &AccountConfig, base: &ProtonMailConfig) -> Arc
     let drafts = Arc::new(DraftStoreService::new(&config));
     let delivery_queue = Arc::new(DeliveryQueueService::new(&config, smtp.clone()));
     delivery_queue.set_draft_store(drafts.clone());
+    let sent_imap = imap.clone();
+    delivery_queue.set_sent_check(Arc::new(move |message_id| {
+        let imap = sent_imap.clone();
+        Box::pin(async move {
+            crate::actions::verify_sent_copy(&imap, &message_id)
+                .await
+                .found
+        })
+    }));
     let snooze = Arc::new(SnoozeService::new(&config, imap.clone()));
     let event_log = Arc::new(EventLogService::new(
         &config.data_dir,

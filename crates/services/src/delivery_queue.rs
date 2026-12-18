@@ -21,7 +21,7 @@ use pmb_core::types::{
     ProtonMailConfig, SendEmailInput,
 };
 use pmb_mail::SmtpService;
-use pmb_mail::smtp::SendResult;
+use pmb_mail::smtp::{SendResult, new_message_id, send_outcome_is_unknown};
 use serde::Serialize;
 use serde_json::{Value, json};
 use tokio::sync::Notify;
@@ -46,6 +46,10 @@ const MARK_SENT_ATTEMPTS: usize = 3;
 pub type EventSink = Arc<dyn Fn(NewEvent) + Send + Sync>;
 
 /// What sends a queued item: `SmtpService`, or a stand-in in tests.
+/// Whether a message is in the account's Sent folder, by Message-ID (bounded by the caller): how a send whose outcome
+/// SMTP left unknown is told apart from one that never went out.
+pub type SentCheck = Arc<dyn Fn(String) -> futures::future::BoxFuture<'static, bool> + Send + Sync>;
+
 pub trait Mailer: Send + Sync + 'static {
     fn send_email(
         &self,
@@ -121,6 +125,16 @@ pub(crate) fn is_at_or_before(value: &str, now: i64) -> bool {
     parse_js_date(value).is_some_and(|at| at.timestamp_millis() <= now)
 }
 
+fn recipients(payload: &SendEmailInput) -> Vec<String> {
+    payload
+        .to
+        .iter()
+        .chain(payload.cc.iter().flatten())
+        .chain(payload.bcc.iter().flatten())
+        .cloned()
+        .collect()
+}
+
 fn status_value(status: DeliveryQueueStatus) -> Value {
     json!(status)
 }
@@ -146,6 +160,7 @@ struct Inner<M> {
     sink: RwLock<Option<EventSink>>,
     draft_store: RwLock<Option<Arc<dyn SourceDraftStore>>>,
     resolver: RwLock<Option<DraftStoreResolver>>,
+    sent_check: RwLock<Option<SentCheck>>,
 }
 
 pub struct DeliveryQueueService<M: Mailer = SmtpService> {
@@ -180,6 +195,7 @@ impl<M: Mailer> DeliveryQueueService<M> {
                 sink: RwLock::new(None),
                 draft_store: RwLock::new(None),
                 resolver: RwLock::new(None),
+                sent_check: RwLock::new(None),
             }),
         }
     }
@@ -200,6 +216,15 @@ impl<M: Mailer> DeliveryQueueService<M> {
             .draft_store
             .write()
             .unwrap_or_else(PoisonError::into_inner) = Some(store);
+    }
+
+    /// How a send whose outcome is unknown is looked for in Sent before it is reported (none: reported unknown).
+    pub fn set_sent_check(&self, check: SentCheck) {
+        *self
+            .inner
+            .sent_check
+            .write()
+            .unwrap_or_else(PoisonError::into_inner) = Some(check);
     }
 
     /// For records whose source draft lives in another account's store (`sourceDraftStoreSlug`).
@@ -532,9 +557,24 @@ impl<M: Mailer> Inner<M> {
 
         // Runtime policy was checked when the item was queued; the server may have restarted under another policy
         // (e.g. read-only) since.
-        let sent = match self.policy_check(&claimed.payload) {
-            Ok(()) => self.send_with_timeout(id, &claimed.payload).await,
-            Err(error) => Err(error.to_string()),
+        // The Message-ID is made before SMTP, so a send whose outcome is unknown can be looked for in Sent.
+        let mut payload = claimed.payload.clone();
+        let message_id = payload
+            .message_id
+            .get_or_insert_with(new_message_id)
+            .clone();
+        let sent = match self.policy_check(&payload) {
+            Ok(()) => self.send_with_timeout(id, &payload).await,
+            Err(error) => Err((error.to_string(), false)),
+        };
+        let sent = match sent {
+            Err((raw_message, true)) if self.found_in_sent(&message_id).await => Ok(SendResult {
+                message_id,
+                accepted: recipients(&payload),
+                rejected: Vec::new(),
+                response: format!("Found in Sent after: {raw_message}"),
+            }),
+            other => other,
         };
         match sent {
             Ok(result) => {
@@ -542,18 +582,17 @@ impl<M: Mailer> Inner<M> {
                     .await;
                 Ok(true)
             }
-            Err(raw_message) => {
-                let timed_out = raw_message.starts_with("Timed out after");
-                // Not after a timeout: the send cannot be cancelled and may still deliver, so the draft stays locked
-                // in "sending" (a later send_draft would deliver it twice).
-                if let (Some(draft), Some(store), false) = (&claimed_draft, &draft_store, timed_out)
-                {
+            Err((raw_message, unknown)) => {
+                // Not when the outcome is unknown (a timeout, or the connection dropped after the data) and the
+                // message is not in Sent: it may still deliver, so the draft stays locked in "sending" (a later
+                // send_draft would deliver it twice).
+                if let (Some(draft), Some(store), false) = (&claimed_draft, &draft_store, unknown) {
                     let (draft_id, store) = (draft.id.clone(), Arc::clone(store));
                     blocking(move || store.revert_sending(&draft_id)).await?;
                 }
-                let message = if timed_out {
+                let message = if unknown {
                     format!(
-                        "{raw_message} — delivery outcome is unknown, the send may still complete in the background. Check the mailbox's Sent folder to confirm before resending.{}",
+                        "{raw_message} — delivery outcome is unknown and the message is not in Sent yet: the send may still complete. Check the mailbox's Sent folder to confirm before resending.{}",
                         if claimed_draft.is_some() {
                             " The source draft is left locked in \"sending\" so it cannot be sent twice; delete it, or recreate it, once you have checked."
                         } else {
@@ -591,13 +630,7 @@ impl<M: Mailer> Inner<M> {
         payload: &SendEmailInput,
     ) -> std::result::Result<(), pmb_core::runtime_policy::PolicyError> {
         ensure_send_allowed(&self.config.runtime)?;
-        let recipients: Vec<String> = payload
-            .to
-            .iter()
-            .chain(payload.cc.iter().flatten())
-            .chain(payload.bcc.iter().flatten())
-            .cloned()
-            .collect();
+        let recipients = recipients(payload);
         ensure_outbound_recipients_allowed(
             &self.config.runtime,
             &self.config.smtp.username,
@@ -606,23 +639,40 @@ impl<M: Mailer> Inner<M> {
     }
 
     /// The send runs in its own task: past the timeout it keeps going (SMTP cannot be cancelled), and only the wait
-    /// for it ends. Errors are the message text.
+    /// for it ends. Errors are the message text and whether the message may still have been delivered.
     async fn send_with_timeout(
         &self,
         id: &str,
         payload: &SendEmailInput,
-    ) -> std::result::Result<SendResult, String> {
+    ) -> std::result::Result<SendResult, (String, bool)> {
         let smtp = Arc::clone(&self.smtp);
         let payload = payload.clone();
         let send = tokio::spawn(async move { smtp.send_email(&payload).await });
         match tokio::time::timeout(Duration::from_millis(self.send_timeout_ms), send).await {
             Ok(Ok(Ok(result))) => Ok(result),
-            Ok(Ok(Err(error))) => Err(error.to_string()),
-            Ok(Err(join_error)) => Err(join_error.to_string()),
-            Err(_) => Err(format!(
-                "Timed out after {}ms sending queued item {id}",
-                self.send_timeout_ms
+            Ok(Ok(Err(error))) => Err((error.to_string(), send_outcome_is_unknown(&error))),
+            // The send's task ended without an answer: what it did is not known.
+            Ok(Err(join_error)) => Err((join_error.to_string(), true)),
+            Err(_) => Err((
+                format!(
+                    "Timed out after {}ms sending queued item {id}",
+                    self.send_timeout_ms
+                ),
+                true,
             )),
+        }
+    }
+
+    /// Whether the message is in Sent (`set_sent_check`); false without a check.
+    async fn found_in_sent(&self, message_id: &str) -> bool {
+        let check = self
+            .sent_check
+            .read()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone();
+        match check {
+            Some(check) => check(message_id.to_owned()).await,
+            None => false,
         }
     }
 

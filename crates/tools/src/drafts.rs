@@ -53,8 +53,8 @@ use crate::index_refresh::{RefreshInput, maybe_refresh_local_index, on_index};
 use crate::resources::{draft_source, email_source, email_source_of, thread_source};
 use crate::results::{Source, create_text_result, text_result};
 use crate::sending::{
-    ensure_send_confirmed, flag, original_attachments, priority_of, read_original,
-    require_valid_from, require_valid_reply_to, sent_copy_token, shown,
+    Sent, check_unknown_send, ensure_send_confirmed, flag, original_attachments, priority_of,
+    read_original, require_valid_from, require_valid_reply_to, sent_copy_token, shown,
 };
 
 /// Test seam for the window between the delegation gate's read of a draft and the send handler's own read (another
@@ -834,7 +834,12 @@ async fn send_draft(ctx: &ToolContext, call: &Call) -> ToolResult {
         )));
     }
     check_draft_recipients(ctx, &send_bundle, &draft)?;
-    let payload = draft_payload(&draft);
+    let mut payload = draft_payload(&draft);
+    // Made before SMTP, so a send whose outcome is unknown can be looked for in Sent.
+    let message_id = payload
+        .message_id
+        .get_or_insert_with(pmb_mail::smtp::new_message_id)
+        .clone();
     if flag(args, "dryRun", false)? {
         return Ok(create_text_result(
             &dry_run_send_result(&payload),
@@ -881,14 +886,20 @@ async fn send_draft(ctx: &ToolContext, call: &Call) -> ToolResult {
                 "Failed to record audit log for a failed send_draft",
                 &draft.id,
             );
-            if unknown {
+            if !unknown {
+                return Err(error.into());
+            }
+            if let Sent::Delivered(result) =
+                check_unknown_send(&send_bundle.imap, &payload, message_id, &error).await
+            {
+                result
+            } else {
                 // The connection error is left out: a connection-looking error is replaced by the generic advice,
                 // which would hide this. It is in the audit log.
                 return Err(ToolError::message(
-                    "The send failed after the message may have reached the server. Check the Sent folder before sending again: the draft stays locked as \"sending\" so it cannot go out twice, and can be deleted once you know.",
+                    "The send failed after the message may have reached the server, and it is not in Sent yet. Check the Sent folder before sending again: the draft stays locked as \"sending\" so it cannot go out twice, and can be deleted once you know.",
                 ));
             }
-            return Err(error.into());
         }
     };
     record_audit(
