@@ -576,6 +576,52 @@ async fn mail_that_arrives_after_a_folder_was_first_indexed_is_indexed_before_th
     for message in sparse(49..=1048) {
         bridge.add_message("Folders/Promo", message);
     }
+    // One background sync, as production ran it: a 100-UID catch-up window, its cursor left pending.
+    let checkpoints = index
+        .get_sync_checkpoint_map()
+        .unwrap()
+        .into_iter()
+        .collect();
+    let snapshot = imap
+        .collect_emails_for_index(pmb_mail::simple_imap::SyncEmailsInput {
+            folder: Some("*".into()),
+            full: true,
+            limit_per_folder: Some(100),
+            checkpoints: Some(checkpoints),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    index
+        .record_snapshot(&pmb_index::SnapshotInput {
+            folders: snapshot.folders,
+            folder_list_complete: true,
+            emails: snapshot.emails,
+            synced_at: snapshot.synced_at,
+            folder_stats: snapshot.folder_stats,
+        })
+        .unwrap();
+    let pending = promo_checkpoint(&index);
+    assert_eq!(
+        (pending.highest_uid, pending.incremental_resume_uid),
+        (Some(48), Some(148))
+    );
+    // Not reported done (nor every message counted as indexed) while the catch-up is pending.
+    let stopped = FirstIndexOptions {
+        window: 100,
+        deadline: Some(std::time::Instant::now()),
+    };
+    let before = run_first_index(&imap, &index, stopped, |_| {})
+        .await
+        .unwrap();
+    let promo = before
+        .folders
+        .iter()
+        .find(|f| f.folder == "Folders/Promo")
+        .unwrap();
+    assert!(!promo.complete && !before.complete());
+    assert!(promo.indexed < promo.total, "{promo:?}");
+
     let progress = run_first_index(&imap, &index, options(), |_| {})
         .await
         .unwrap();
