@@ -38,6 +38,9 @@ pub const HARD_IDLE_TIMEOUT_GRACE_MS: u64 = 5_000;
 /// Bound of one item of a bulk operation, and of a single-message operation: a round trip wedged behind connection
 /// churn becomes a reported failure, and the connection is reset for the next one.
 pub const BULK_ITEM_TIMEOUT_MS: u64 = 30_000;
+/// A MOVE that timed out is checked (source UID, then Message-ID in the target) within this: room for READ_SETTLE_MS,
+/// a fresh login and two searches, and the 30 s write plus this stays inside a client's 60 s call limit.
+pub const MOVE_CHECK_MS: u64 = 10_000;
 /// A message read waits this long for the main connection, then takes whichever of it and the label connections
 /// frees first: a long command (or one Bridge never answers) on the main connection never holds a read for long.
 pub const READ_CONN_WAIT_MS: u64 = 1_000;

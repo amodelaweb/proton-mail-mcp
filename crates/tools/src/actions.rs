@@ -11,7 +11,7 @@ use pmb_core::types::{
     BatchActionEntry, BatchActionResult, DraftRecord, EmailAction, MailboxMessage,
     ProtonRuntimeConfig, SendEmailInput, ThreadDetail,
 };
-use pmb_mail::simple_imap::{BULK_ITEM_TIMEOUT_MS, SentCopyResult};
+use pmb_mail::simple_imap::SentCopyResult;
 use pmb_mail::{MailError, SimpleImapService, SmtpService};
 use pmb_services::draft_store::{DraftStoreService, draft_sync_fingerprint};
 use serde::Serialize;
@@ -395,11 +395,13 @@ pub async fn apply_batch_email_action(
             };
             outcome.map_err(|error| MailError::failed(error.to_string()))
         };
+        // Past a move's own bound and the check of its outcome after a timeout, which this must not cut short.
+        let bound = imap.single_move_budget_ms();
         let message = format!(
-            "Timed out after {BULK_ITEM_TIMEOUT_MS}ms running {} on {email_id}",
+            "Timed out after {bound}ms running {} on {email_id}",
             input.action.as_str()
         );
-        match Box::pin(imap.with_timeout(work, BULK_ITEM_TIMEOUT_MS, &message)).await {
+        match Box::pin(imap.with_timeout(work, bound, &message)).await {
             Ok(result) => entries.push(BatchActionEntry {
                 email_id: email_id.clone(),
                 ok: true,
