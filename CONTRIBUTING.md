@@ -1,5 +1,20 @@
 # Contributing
 
+Thanks for helping out. Bug reports, fixes, docs and new tools are all welcome. 🙌
+
+## How to send a change
+
+1. Fork [amodelaweb/proton-mail-mcp](https://github.com/amodelaweb/proton-mail-mcp) and clone your fork.
+2. Create a branch off `main` (see [Branches](#branches)).
+3. Make the change, with tests, and run the checks in [Before opening a PR](#before-opening-a-pr).
+4. Commit with a [Conventional Commit](#commit-messages-conventional-commits) subject.
+5. Push to your fork and open a pull request against `main`. The template asks for a summary, the release impact,
+   any change in mailbox behaviour and how you tested it; fill in every section.
+6. CI must pass, including the PR title check. A maintainer reviews it (see `.github/CODEOWNERS`) and squash-merges
+   it, so the PR title becomes the commit on `main`.
+
+For a large change or a new tool, open an issue first so we can agree on the shape before you write the code.
+
 ## Setup
 
 ```sh

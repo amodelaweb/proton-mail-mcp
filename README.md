@@ -286,6 +286,12 @@ DEBUG='false'                         # debug logging
 
 </details>
 
+## Contributing
+
+Fork the repo, make your change on a branch and open a pull request against `main`. Commit subjects and PR titles
+follow Conventional Commits, and CI runs fmt, clippy, the tests and `cargo deny`. The steps are in
+[CONTRIBUTING.md](CONTRIBUTING.md).
+
 ## License
 
 MIT. Built-in OCR models: CC BY-SA 4.0, see [NOTICE](NOTICE). Maintainers: [docs/packaging.md](docs/packaging.md).
