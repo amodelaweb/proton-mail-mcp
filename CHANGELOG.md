@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.5.1](https://github.com/amodelaweb/proton-mail-mcp/compare/v1.5.0...v1.5.1) (2026-12-18)
+
+
+### 🐛 Bug Fixes
+
+* bound every step of a message read ([#67](https://github.com/amodelaweb/proton-mail-mcp/issues/67)) ([a6f3617](https://github.com/amodelaweb/proton-mail-mcp/commit/a6f3617630902de136ce8d5d8d8741ed7246f9db))
+
 ## [1.5.0](https://github.com/amodelaweb/proton-mail-mcp/compare/v1.4.0...v1.5.0) (2026-12-18)
 
 
