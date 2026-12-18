@@ -45,6 +45,48 @@ pub fn build_attachment_resource_uri(email_id: &str, attachment_id: &str) -> Str
     )
 }
 
+/// One `resources/templates/list` entry: an RFC 6570 template over a protonmail:// address [`parse_resource_uri`] reads.
+pub struct ResourceTemplateSpec {
+    pub uri_template: &'static str,
+    pub name: &'static str,
+    pub title: &'static str,
+    pub description: &'static str,
+    /// None when it varies: an attachment is served with its own content type.
+    pub mime_type: Option<&'static str>,
+}
+
+/// Every templated address the server reads; `protonmail://events` has no variable and is in resources/list instead.
+pub const RESOURCE_TEMPLATES: [ResourceTemplateSpec; 4] = [
+    ResourceTemplateSpec {
+        uri_template: "protonmail://email/{emailId}",
+        name: "email",
+        title: "Message",
+        description: "One message as Markdown: headers, a risk note when it looks suspicious, and the body. emailId is a message id from a tool result.",
+        mime_type: Some("text/markdown"),
+    },
+    ResourceTemplateSpec {
+        uri_template: "protonmail://thread/{threadId}",
+        name: "thread",
+        title: "Thread",
+        description: "One conversation as Markdown: subject, labels and each message with sender, date and preview. threadId is a thread id from a tool result.",
+        mime_type: Some("text/markdown"),
+    },
+    ResourceTemplateSpec {
+        uri_template: "protonmail://draft/{draftId}",
+        name: "draft",
+        title: "Draft",
+        description: "One local draft as Markdown: recipients, subject and body. draftId is a draft id from create_draft or list_drafts.",
+        mime_type: Some("text/markdown"),
+    },
+    ResourceTemplateSpec {
+        uri_template: "protonmail://attachment/{emailId}/{attachmentId}",
+        name: "attachment",
+        title: "Attachment",
+        description: "One attachment of a message, with its own content type: text when it is text-like, base64 otherwise. emailId and attachmentId come from list_attachments.",
+        mime_type: None,
+    },
+];
+
 /// The citation of a message (`emailSource`): only id and subject reach the client.
 pub fn email_source(id: &str, subject: &str) -> Source {
     Source {
@@ -339,6 +381,48 @@ pub fn parse_resource_uri(uri: &str) -> Result<ParsedResourceUri, ToolError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// RFC 6570 simple expansion percent-encodes like encodeURIComponent, so every filled template parses.
+    #[test]
+    fn every_template_expands_to_an_address_that_parses() {
+        let values = [
+            ("emailId", "work::INBOX::12::3"),
+            ("threadId", "t/1"),
+            ("draftId", "d 1"),
+            ("attachmentId", "1.2"),
+        ];
+        let parsed: Vec<ParsedResourceUri> = RESOURCE_TEMPLATES
+            .iter()
+            .map(|template| {
+                let uri =
+                    values
+                        .iter()
+                        .fold(template.uri_template.to_owned(), |uri, (name, value)| {
+                            uri.replace(&format!("{{{name}}}"), &encode_uri_component(value))
+                        });
+                assert!(!uri.contains('{'), "{uri}");
+                parse_resource_uri(&uri).unwrap()
+            })
+            .collect();
+        assert_eq!(
+            parsed,
+            [
+                ParsedResourceUri::Email {
+                    email_id: "work::INBOX::12::3".into()
+                },
+                ParsedResourceUri::Thread {
+                    thread_id: "t/1".into()
+                },
+                ParsedResourceUri::Draft {
+                    draft_id: "d 1".into()
+                },
+                ParsedResourceUri::Attachment {
+                    email_id: "work::INBOX::12::3".into(),
+                    attachment_id: "1.2".into()
+                },
+            ]
+        );
+    }
 
     #[test]
     fn uris_round_trip() {

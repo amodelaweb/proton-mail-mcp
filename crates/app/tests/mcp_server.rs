@@ -203,7 +203,7 @@ fn surface_of(server: &mut Server, initialize: Value) -> Value {
         "resources/templates/list",
     ] {
         let response = server.request(method, json!({}));
-        // The reference answers resources/templates/list with "Method not found": null in the contract.
+        // An error (Method not found) is null in the contract.
         surface.insert(
             method.into(),
             response.get("result").cloned().unwrap_or(Value::Null),
@@ -557,11 +557,14 @@ fn events_can_be_listened_to_on_2026_07_28() {
 // unconfigured-server.test.mjs
 
 #[test]
-fn without_a_login_the_server_lists_its_tools_and_declares_only_tools() {
+fn without_a_login_the_server_lists_its_tools_prompts_and_resources() {
     let home = tempfile::tempdir().unwrap();
     let mut server = Server::start(&mut command(MCP_BIN, home.path(), &[]));
     let initialize = server.initialize("2025-06-18");
-    assert_eq!(initialize["result"]["capabilities"], json!({ "tools": {} }));
+    assert_eq!(
+        initialize["result"]["capabilities"],
+        json!({ "tools": {}, "resources": {}, "prompts": {} })
+    );
     assert!(initialize["result"].get("instructions").is_none());
     let tools = server.request("tools/list", json!({}))["result"]["tools"]
         .as_array()
@@ -569,9 +572,56 @@ fn without_a_login_the_server_lists_its_tools_and_declares_only_tools() {
         .unwrap();
     assert!(tools.len() >= 90, "only {} tools", tools.len());
     assert!(tools.iter().any(|tool| tool["name"] == "send_email"));
+    let prompts: Vec<Value> = server.request("prompts/list", json!({}))["result"]["prompts"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|prompt| prompt["name"].clone())
+        .collect();
+    assert_eq!(prompts.len(), 7, "{prompts:?}");
+    assert_eq!(prompts[0], "morning-brief");
+    let brief = server.request("prompts/get", json!({ "name": "morning-brief" }));
+    assert!(
+        brief["result"]["messages"][0]["content"]["text"].is_string(),
+        "{brief}"
+    );
+    // Without a login only the events resource is listed, and reading it says what to set.
+    let resources = server.request("resources/list", json!({}))["result"].clone();
+    assert_eq!(resources["resources"].as_array().unwrap().len(), 1);
+    assert_eq!(resources["resources"][0]["uri"], "protonmail://events");
+    assert!(resources["resources"][0]["description"].is_string());
+    let read = server.request("resources/read", json!({ "uri": "protonmail://events" }));
+    assert!(
+        read["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("PROTONMAIL_USERNAME and PROTONMAIL_PASSWORD are not set"),
+        "{read}"
+    );
+    let templates = server.request("resources/templates/list", json!({}))["result"].clone();
+    let expected: Value = serde_json::from_str::<Value>(
+        &std::fs::read_to_string(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../contract/mcp-surface.json"
+        ))
+        .unwrap(),
+    )
+    .unwrap()["resources/templates/list"]
+        .clone();
+    assert_eq!(templates, expected);
     assert_eq!(
-        server.request("prompts/list", json!({}))["error"]["code"],
-        -32601
+        templates["resourceTemplates"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|template| template["uriTemplate"].as_str().unwrap())
+            .collect::<Vec<_>>(),
+        [
+            "protonmail://email/{emailId}",
+            "protonmail://thread/{threadId}",
+            "protonmail://draft/{draftId}",
+            "protonmail://attachment/{emailId}/{attachmentId}",
+        ]
     );
 }
 

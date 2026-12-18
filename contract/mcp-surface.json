@@ -5139,5 +5139,35 @@
       }
     ]
   },
-  "resources/templates/list": null
+  "resources/templates/list": {
+    "resourceTemplates": [
+      {
+        "uriTemplate": "protonmail://email/{emailId}",
+        "name": "email",
+        "title": "Message",
+        "description": "One message as Markdown: headers, a risk note when it looks suspicious, and the body. emailId is a message id from a tool result.",
+        "mimeType": "text/markdown"
+      },
+      {
+        "uriTemplate": "protonmail://thread/{threadId}",
+        "name": "thread",
+        "title": "Thread",
+        "description": "One conversation as Markdown: subject, labels and each message with sender, date and preview. threadId is a thread id from a tool result.",
+        "mimeType": "text/markdown"
+      },
+      {
+        "uriTemplate": "protonmail://draft/{draftId}",
+        "name": "draft",
+        "title": "Draft",
+        "description": "One local draft as Markdown: recipients, subject and body. draftId is a draft id from create_draft or list_drafts.",
+        "mimeType": "text/markdown"
+      },
+      {
+        "uriTemplate": "protonmail://attachment/{emailId}/{attachmentId}",
+        "name": "attachment",
+        "title": "Attachment",
+        "description": "One attachment of a message, with its own content type: text when it is text-like, base64 otherwise. emailId and attachmentId come from list_attachments."
+      }
+    ]
+  }
 }
