@@ -1476,49 +1476,90 @@ impl SimpleImapService {
             .await
     }
 
-    /// The message's FETCH on a read connection, and the folder's UIDVALIDITY. A FETCH unanswered after READ_HANG_MS,
-    /// or a connection lost under it, costs that connection, and the read is tried once more on a fresh one (then
-    /// bounded by the caller's budget only).
+    /// The message's FETCH, and the folder's UIDVALIDITY (ADR-030). First on a shared read connection, each step
+    /// (getting the connection, logging in, EXAMINE, FETCH) bounded by READ_HANG_MS; a step that hangs, or a connection
+    /// lost under it, sends the read once more to a connection of its own, its opening bounded the same way and its
+    /// FETCH by the caller's budget. Every shared connection may be taken or wedged; that one is not.
     async fn fetch_for_read(
         &self,
         id: &ParsedEmailId,
     ) -> Result<(Option<FetchedMessage>, Option<String>)> {
-        let mut retried = false;
-        loop {
-            let mut mailbox = self.with_read_mailbox(&id.folder).await?;
+        let hang = Duration::from_millis(READ_HANG_MS);
+        let fetch = |mailbox: &mut Mailbox<'_>| {
             // A stale id would silently read another message that now has this UID.
             mailbox.assert_uid_validity(id.uid_validity.as_deref())?;
-            let fetched = if retried {
-                Ok(mailbox.fetch_one(id.uid, FETCH_DETAIL).await)
-            } else {
-                tokio::time::timeout(
-                    Duration::from_millis(READ_HANG_MS),
-                    mailbox.fetch_one(id.uid, FETCH_DETAIL),
-                )
-                .await
-            };
+            Ok::<_, MailError>(())
+        };
+        let shared = async {
+            let mut mailbox =
+                match tokio::time::timeout(hang, self.with_read_mailbox(&id.folder)).await {
+                    Ok(Ok(mailbox)) => mailbox,
+                    Ok(Err(error))
+                        if !(error.is_no_connection() || is_likely_connection_error(&error)) =>
+                    {
+                        return Some(Err(error));
+                    }
+                    Ok(Err(error)) => {
+                        self.note_read_retry(&id.folder, "connection", Some(&error.message));
+                        return None;
+                    }
+                    Err(_) => {
+                        self.note_read_retry(&id.folder, "connection or EXAMINE", None);
+                        return None;
+                    }
+                };
+            if let Err(error) = fetch(&mut mailbox) {
+                return Some(Err(error));
+            }
+            let timer = crate::simple_imap::PhaseTimer::start(|p| &p.fetch_ms);
+            let fetched = tokio::time::timeout(hang, mailbox.fetch_one(id.uid, FETCH_DETAIL)).await;
+            drop(timer);
             match fetched {
-                Ok(Ok(message)) => return Ok((message, mailbox.uid_validity())),
+                Ok(Ok(message)) => return Some(Ok((message, mailbox.uid_validity()))),
                 Ok(Err(error))
-                    if retried
-                        || !(error.is_no_connection() || is_likely_connection_error(&error)) =>
+                    if !(error.is_no_connection() || is_likely_connection_error(&error)) =>
                 {
-                    return Err(error);
+                    return Some(Err(error));
                 }
-                Ok(Err(error)) => logger().warn(
-                    "Connection lost under a message read; reading again on a fresh one",
-                    "IMAPService",
-                    Some(json!({ "folder": id.folder, "error": error.message })),
-                ),
-                Err(_) => logger().warn(
-                    "A message read's FETCH hung; reading again on a fresh connection",
-                    "IMAPService",
-                    Some(json!({ "folder": id.folder, "hangMs": READ_HANG_MS })),
-                ),
+                Ok(Err(error)) => self.note_read_retry(&id.folder, "FETCH", Some(&error.message)),
+                Err(_) => self.note_read_retry(&id.folder, "FETCH", None),
             }
             mailbox.discard();
-            retried = true;
+            None
+        };
+        if let Some(outcome) = shared.await {
+            return outcome;
         }
+        let own = tokio::sync::Mutex::new(None);
+        let mut mailbox = tokio::time::timeout(hang, self.with_own_read_mailbox(&own, &id.folder))
+            .await
+            .unwrap_or_else(|_| {
+                Err(MailError::imap(
+                    format!(
+                        "Bridge did not open a connection with {} in {READ_HANG_MS}ms, twice",
+                        id.folder
+                    ),
+                    Some("ETIMEDOUT"),
+                ))
+            })?;
+        fetch(&mut mailbox)?;
+        let timer = crate::simple_imap::PhaseTimer::start(|p| &p.fetch_ms);
+        let fetched = mailbox.fetch_one(id.uid, FETCH_DETAIL).await;
+        drop(timer);
+        let validity = mailbox.uid_validity();
+        drop(mailbox);
+        Ok((fetched?, validity))
+    }
+
+    /// A read step taken as hung (or a connection lost under it): logged, counted, and made again on a connection of
+    /// its own.
+    fn note_read_retry(&self, folder: &str, step: &str, error: Option<&String>) {
+        crate::simple_imap::note_retry();
+        logger().warn(
+            "A message read's step hung or lost its connection; reading again on a connection of its own",
+            "IMAPService",
+            Some(json!({ "folder": folder, "step": step, "hangMs": READ_HANG_MS, "error": error })),
+        );
     }
 
     /// A message read, waiting for label folders at most `label_budget_ms` from its start.
@@ -1563,6 +1604,7 @@ impl SimpleImapService {
         // lock above is released. A slow fetch still leaves time to answer from the folders already checked.
         let labels_deadline =
             labels_deadline.max(Instant::now() + Duration::from_millis(LABEL_ANSWER_MIN_MS));
+        let timer = crate::simple_imap::PhaseTimer::start(|p| &p.labels_ms);
         let labels = self
             .resolve_message_labels(
                 enriched.message_id.as_deref(),
@@ -1571,6 +1613,7 @@ impl SimpleImapService {
                 labels_deadline,
             )
             .await;
+        drop(timer);
         let labels_done = started.elapsed();
         let text = body_text(&parsed)
             .or_else(|| pmb_core::helpers::html_to_markdown(parsed.html.as_deref()));

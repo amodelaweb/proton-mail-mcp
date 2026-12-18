@@ -58,9 +58,12 @@ pub const READ_SETTLE_MS: u64 = 2_000;
 pub const ALL_REAL_FOLDERS: &str = "*";
 /// clients give up on a call at 60 s, and Bridge's TEXT search of a large mailbox takes about that long.
 pub const SEARCH_ALL_FOLDERS_BUDGET_MS: u64 = 20_000;
-/// A read's FETCH that Bridge has not answered in this long is taken as hung: its connection is dropped and the read
-/// is tried once more on a fresh one (Bridge answers a message read in 1.5 s; the read's whole budget is 30 s).
+/// Each step of a message read (getting a connection, logging in, SELECT, FETCH) that takes longer than this is taken
+/// as hung: the read is made once more on a connection of its own (Bridge answers a message read in 1.5 s; the read's
+/// whole budget is BULK_ITEM_TIMEOUT_MS, 30 s, well under a client's 60 s; ADR-030).
 pub const READ_HANG_MS: u64 = 10_000;
+/// A tool call slower than this logs, at info level, where its time went (`CallPhases`).
+pub const SLOW_CALL_LOG_MS: u64 = 5_000;
 /// A sync fetches its window this many UIDs at a time, and pauses between them while a read runs.
 pub const SYNC_FETCH_CHUNK: u32 = 25;
 /// FIFO bound of the message cache.
