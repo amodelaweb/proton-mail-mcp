@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.3.7](https://github.com/amodelaweb/proton-mail-mcp/compare/v1.3.6...v1.3.7) (2026-12-18)
+
+
+### 🐛 Bug Fixes
+
+* finish catch-ups before the first index is done ([#44](https://github.com/amodelaweb/proton-mail-mcp/issues/44)) ([0e4ea8f](https://github.com/amodelaweb/proton-mail-mcp/commit/0e4ea8f370bf521dab65d1c24e26dc7d20d24858))
+
 ## [1.3.6](https://github.com/amodelaweb/proton-mail-mcp/compare/v1.3.5...v1.3.6) (2026-12-17)
 
 
