@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.3.8](https://github.com/amodelaweb/proton-mail-mcp/compare/v1.3.7...v1.3.8) (2026-12-18)
+
+
+### 📚 Documentation
+
+* add CI and release badges to the README ([#48](https://github.com/amodelaweb/proton-mail-mcp/issues/48)) ([51beca3](https://github.com/amodelaweb/proton-mail-mcp/commit/51beca32685e097952717391720257714ce9be86))
+
 ## [1.3.7](https://github.com/amodelaweb/proton-mail-mcp/compare/v1.3.6...v1.3.7) (2026-12-18)
 
 
