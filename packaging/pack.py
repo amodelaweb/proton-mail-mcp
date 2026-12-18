@@ -6,7 +6,8 @@
   pack.py formula  --dist DIR --base-url URL [--out FILE]      Homebrew formula from the archives in DIR
   pack.py server-json --dist DIR --base-url URL [--out FILE]  MCP registry entry (server.json) for the .mcpb bundles
   pack.py cli-docs [--bin PATH] [--check]                      regenerate docs/cli.md from the binary's own help
-  pack.py sync [--check]                                       owner-derived lines in README.md, server.json, glama.json
+  pack.py sync [--check]                                       owner-derived lines in README.md, server.json, glama.json;
+                                                               the tool list in the .mcpb manifest
 
 The version, repository and owner are read from [workspace.package] in Cargo.toml. Targets are Rust target triples.
 """
@@ -233,15 +234,57 @@ def server_json_identity(doc: dict) -> dict:
     return doc
 
 
+MANIFEST = ROOT / "packaging/mcpb/manifest.json"
+# Values a setting accepts, for registry clients that offer a pick list. The MCPB user_config has no such field; a
+# test checks every value is named in the setting's description there.
+ENV_CHOICES = {
+    "PROTONMAIL_MODE": ["read-only", "drafts", "assisted", "full"],
+    "PROTONMAIL_TOOL_TIER": ["full", "core"],
+    "PROTONMAIL_TOOLSET": ["full", "core", "reader"],
+    "PROTONMAIL_APPROVAL": ["off", "elicit", "require"],
+    "PROTONMAIL_DELEGATION": ["off", "on"],
+}
+# MCPB user_config type -> registry Input format (a plain string is the registry's default).
+ENV_FORMATS = {"number": "number", "boolean": "boolean", "directory": "filepath", "file": "filepath"}
+
+
+def environment_variables(manifest: dict) -> list:
+    """The registry's environmentVariables, from the bundle's own settings: each PROTONMAIL_* variable its
+    mcp_config.env fills from a user_config field, with that field's description, requirement, secrecy and default."""
+    out = []
+    for name, value in manifest["server"]["mcp_config"]["env"].items():
+        m = re.fullmatch(r"\$\{user_config\.(\w+)\}", value)
+        if not m:
+            continue
+        field = manifest["user_config"][m.group(1)]
+        var = {"name": name, "description": field["description"]}
+        if field.get("required"):
+            var["isRequired"] = True
+        if field.get("sensitive"):
+            var["isSecret"] = True
+        if field["type"] in ENV_FORMATS:
+            var["format"] = ENV_FORMATS[field["type"]]
+        default = field.get("default")
+        # A default the bundle host substitutes (${HOME}) means nothing to another client.
+        if default is not None and "${" not in str(default):
+            var["default"] = str(default).lower() if isinstance(default, bool) else str(default)
+        if name in ENV_CHOICES:
+            var["choices"] = ENV_CHOICES[name]
+        out.append(var)
+    return out
+
+
 def render_server_json(ver: str, base_url: str, shas: dict) -> str:
     template = server_json_identity(json.loads((ROOT / "server.json").read_text()))
     template["version"] = ver
+    env = environment_variables(json.loads(MANIFEST.read_text()))
     template["packages"] = [
         {
             "registryType": "mcpb",
             "identifier": f"{base_url.rstrip('/')}/{NAME}-{suffix}.mcpb",
             "fileSha256": shas[suffix],
             "transport": {"type": "stdio"},
+            "environmentVariables": env,
         }
         for suffix in sorted(shas)
     ]
@@ -328,8 +371,42 @@ def cmd_cli_docs(args) -> None:
         print(docs)
 
 
+TOOL_DESCRIPTION_CHARS = 200
+
+
+def short_description(text: str) -> str:
+    """A tool description's first sentence, at most TOOL_DESCRIPTION_CHARS, cut at a word."""
+    first = re.split(r"(?<=[.!?])\s", text.strip(), maxsplit=1)[0]
+    if len(first) <= TOOL_DESCRIPTION_CHARS:
+        return first
+    return first[: TOOL_DESCRIPTION_CHARS - 1].rsplit(" ", 1)[0].rstrip(",;:") + "\u2026"
+
+
+def listed_tools() -> list:
+    """Every tool a model sees with the full profile, as the server lists them: the reference's (tools.json), then
+    the extension files in the order definitions.rs includes them, less the tools only the mail app calls."""
+    src = ROOT / "crates/tools/src"
+    tools = json.loads((src / "tools.json").read_text())
+    for ext in re.findall(r'include_str!\("tools_ext/(\w+)\.json"\)', (src / "definitions.rs").read_text()):
+        tools += json.loads((src / f"tools_ext/{ext}.json").read_text())
+    app_only = lambda t: (t.get("_meta") or {}).get("ui", {}).get("visibility") == ["app"]
+    return [{"name": t["name"], "description": short_description(t["description"])} for t in tools if not app_only(t)]
+
+
+def synced_manifest() -> dict:
+    manifest = json.loads(MANIFEST.read_text())
+    manifest["tools"] = listed_tools()
+    manifest["long_description"], n = re.subn(
+        r"\d+ tools in total", f"{len(manifest['tools'])} tools in total", manifest["long_description"]
+    )
+    if n != 1:
+        sys.exit("manifest.json long_description needs exactly one '<N> tools in total'")
+    return manifest
+
+
 def synced_files() -> dict:
-    """Path -> wanted content for every checked-in file whose owner-derived parts come from Cargo.toml."""
+    """Path -> wanted content for every checked-in file with generated parts: owner-derived ones from Cargo.toml, and
+    the .mcpb manifest's tool list from the tool definitions."""
     _, owner, _ = repo()
     readme = (ROOT / "README.md").read_text()
     block = "<!-- generated:install (packaging/pack.py sync) -->\n```bash\nbrew tap {o}/tap\nbrew install {n}\n```\n<!-- /generated:install -->"
@@ -342,7 +419,12 @@ def synced_files() -> dict:
     glama = json.loads((ROOT / "glama.json").read_text())
     glama["maintainers"] = [owner]
     dump = lambda d: json.dumps(d, indent=2, ensure_ascii=False) + "\n"
-    return {ROOT / "README.md": readme, ROOT / "server.json": dump(server), ROOT / "glama.json": dump(glama)}
+    return {
+        ROOT / "README.md": readme,
+        ROOT / "server.json": dump(server),
+        ROOT / "glama.json": dump(glama),
+        MANIFEST: dump(synced_manifest()),
+    }
 
 
 def cmd_sync(args) -> None:
@@ -350,7 +432,7 @@ def cmd_sync(args) -> None:
     if args.check:
         if stale:
             sys.exit("out of date: " + ", ".join(p.name for p in stale) + " (run python3 packaging/pack.py sync)")
-        print("owner-derived files are up to date")
+        print("generated files are up to date")
         return
     for path, text in synced_files().items():
         path.write_text(text)

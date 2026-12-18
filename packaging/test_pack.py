@@ -44,6 +44,76 @@ class ManifestTest(unittest.TestCase):
             self.assertIn("${user_config.%s}" % key, env)
 
 
+class RegistryEntryTest(unittest.TestCase):
+    def rendered(self):
+        return json.loads(pack.render_server_json("1.2.3", "https://example.test/dl", {"darwin-arm64": SHA, "linux-x64": SHA}))
+
+    def test_every_package_lists_the_bundles_environment_variables(self):
+        packages = self.rendered()["packages"]
+        self.assertEqual(len(packages), 2)
+        self.assertEqual(packages[0]["environmentVariables"], packages[1]["environmentVariables"])
+        env = {v["name"]: v for v in packages[0]["environmentVariables"]}
+        manifest = ManifestTest.manifest
+        self.assertEqual(set(env), set(manifest["server"]["mcp_config"]["env"]))
+        self.assertEqual(
+            env["PROTONMAIL_USERNAME"],
+            {"name": "PROTONMAIL_USERNAME", "description": "Your full Proton Mail email address", "isRequired": True},
+        )
+        self.assertTrue(env["PROTONMAIL_PASSWORD"]["isRequired"] and env["PROTONMAIL_PASSWORD"]["isSecret"])
+        self.assertTrue(env["PROTONMAIL_ACCOUNTS_JSON"]["isSecret"])
+        self.assertEqual([n for n, v in env.items() if v.get("isRequired")], ["PROTONMAIL_USERNAME", "PROTONMAIL_PASSWORD"])
+        self.assertEqual(env["PROTONMAIL_MODE"]["choices"], ["read-only", "drafts", "assisted", "full"])
+        self.assertIn("drafts is the recommended start", env["PROTONMAIL_MODE"]["description"])
+        self.assertNotIn("default", env["PROTONMAIL_MODE"])
+        self.assertEqual(
+            {k: env["PROTONMAIL_IMAP_PORT"].get(k) for k in ("format", "default")}, {"format": "number", "default": "1143"}
+        )
+        self.assertEqual(env["PROTONMAIL_IMAP_HOST"]["default"], "127.0.0.1")
+        self.assertNotIn("format", env["PROTONMAIL_IMAP_HOST"])  # a string is the registry's default format
+        self.assertEqual(env["PROTONMAIL_ALLOW_SEND"]["default"], "true")
+        self.assertEqual(env["PROTONMAIL_DATA_DIR"]["format"], "filepath")
+        self.assertNotIn("default", env["PROTONMAIL_DATA_DIR"])  # ${HOME} is the bundle host's to expand
+
+    def test_only_fields_the_registry_schema_defines(self):
+        allowed = {"name", "description", "isRequired", "isSecret", "format", "default", "choices"}
+        for var in self.rendered()["packages"][0]["environmentVariables"]:
+            self.assertLessEqual(set(var), allowed, var["name"])
+            self.assertIn(var.get("format", "string"), {"string", "number", "boolean", "filepath"})
+            self.assertTrue(all(isinstance(v, str) for k, v in var.items() if k in ("default", "description")))
+
+    def test_every_choice_is_named_in_the_settings_description(self):
+        env = ManifestTest.manifest["server"]["mcp_config"]["env"]
+        for name, choices in pack.ENV_CHOICES.items():
+            key = env[name].removeprefix("${user_config.").removesuffix("}")
+            description = ManifestTest.manifest["user_config"][key]["description"]
+            for choice in choices:
+                self.assertIn(choice, description, f"{name}: {choice}")
+
+
+class ManifestToolsTest(unittest.TestCase):
+    def test_the_checked_in_tool_list_is_generated(self):
+        self.assertEqual(ManifestTest.manifest["tools"], pack.listed_tools())
+        self.assertIn(f"{len(pack.listed_tools())} tools in total", ManifestTest.manifest["long_description"])
+
+    def test_tools_only_the_app_calls_are_left_out_and_descriptions_are_short(self):
+        names = [t["name"] for t in pack.listed_tools()]
+        self.assertIn("search_mail", names)  # an extension tool
+        self.assertIn("show_mailbox", names)
+        self.assertNotIn("get_email_view", names)
+        self.assertNotIn("prepare_chat_message", names)
+        self.assertEqual(len(names), len(set(names)))
+        for tool in pack.listed_tools():
+            self.assertLessEqual(len(tool["description"]), pack.TOOL_DESCRIPTION_CHARS)
+            self.assertEqual(set(tool), {"name", "description"})
+
+    def test_short_description_keeps_the_first_sentence_cut_at_a_word(self):
+        self.assertEqual(pack.short_description("Send mail. Then more."), "Send mail.")
+        self.assertEqual(pack.short_description("v1.2 is kept whole"), "v1.2 is kept whole")
+        long = pack.short_description("word " * 100)
+        self.assertTrue(long.endswith("\u2026") and len(long) <= pack.TOOL_DESCRIPTION_CHARS)
+        self.assertNotIn("wor\u2026", long)
+
+
 class OwnerTest(unittest.TestCase):
     def test_published_urls_come_from_cargo_toml(self):
         url, owner, _ = pack.repo()
