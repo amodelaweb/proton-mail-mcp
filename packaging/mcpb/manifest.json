@@ -4,7 +4,7 @@
   "display_name": "Proton Mail MCP",
   "version": "0.0.0",
   "description": "Proton Mail for Claude Desktop via Proton Bridge. Can be set to read-only or drafts-only, to ask your approval for sends and deletes, and keeps a tamper-evident audit log. Default is full mode (sending allowed). The server and index run locally; text Claude reads goes to the model provider.",
-  "long_description": "Give Claude full access to your Proton Mail inbox: read, search, send, draft, triage threads, manage folders and labels, save attachments, and more — 129 tools in total.\n\nThe server and its index are local: Proton Bridge decrypts your mail and exposes it over local IMAP/SMTP, this server reads that connection and builds a local SQLite search index, and Claude Desktop talks to it as a local stdio process. The bundle holds one self-contained binary; nothing else needs to be installed. The text of mail that Claude reads goes to the model provider (unless the model is local); mail leaves your machine otherwise only through your own Proton account when you send.\n\nThe default mode is full (sending allowed, no approval). The safety settings below can restrict it: read-only, drafts, assisted, or approval of sends and deletes.\n\nRequires Proton Bridge to be installed, signed in, and running first — see proton.me/mail/bridge.",
+  "long_description": "Give Claude full access to your Proton Mail inbox: read, search, send, draft, triage threads, manage folders and labels, save attachments, and more — 148 tools in total.\n\nThe server and its index are local: Proton Bridge decrypts your mail and exposes it over local IMAP/SMTP, this server reads that connection and builds a local SQLite search index, and Claude Desktop talks to it as a local stdio process. The bundle holds one self-contained binary; nothing else needs to be installed. The text of mail that Claude reads goes to the model provider (unless the model is local); mail leaves your machine otherwise only through your own Proton account when you send.\n\nThe default mode is full (sending allowed, no approval). The safety settings below can restrict it: read-only, drafts, assisted, or approval of sends and deletes.\n\nRequires Proton Bridge to be installed, signed in, and running first — see proton.me/mail/bridge.",
   "license": "MIT",
   "server": {
     "type": "binary",
@@ -92,7 +92,7 @@
     "mode": {
       "type": "string",
       "title": "Safety mode",
-      "description": "Optional. One of: read-only (browse and search only), drafts (also write drafts and flag mail, never send or move), assisted (everything except permanent delete; every send asks for confirmation), full. Leave empty to use the two settings below. A mode is a floor: the settings below can make it stricter, never looser.",
+      "description": "Optional. One of: read-only (browse and search only), drafts (also write drafts and flag mail, never send or move), assisted (everything except permanent delete; every send asks for confirmation), full. drafts is the recommended start. Leave empty to use the two settings below. A mode is a floor: the settings below can make it stricter, never looser.",
       "required": false
     },
     "read_only": {
@@ -219,5 +219,599 @@
   },
   "compatibility": {
     "claude_desktop": ">=0.10.0"
-  }
+  },
+  "tools": [
+    {
+      "name": "send_email",
+      "description": "Compose and send a new outbound email through Proton Bridge SMTP."
+    },
+    {
+      "name": "cancel_send",
+      "description": "Cancel a send_email call that was queued because PROTONMAIL_SEND_DELAY_SECONDS is set."
+    },
+    {
+      "name": "list_scheduled_sends",
+      "description": "List items in the local undo-send / scheduled-send queue (from send_email with PROTONMAIL_SEND_DELAY_SECONDS set, or schedule_draft), newest first, 50 per page (returns total/hasMore; page with…"
+    },
+    {
+      "name": "get_unsubscribe_info",
+      "description": "Read the List-Unsubscribe header of a message and report how to unsubscribe from it — a mailto address, an https link, or both."
+    },
+    {
+      "name": "unsubscribe_sender",
+      "description": "Execute the mailto: variant of a message's List-Unsubscribe header by sending a minimal unsubscribe email through Proton Bridge SMTP."
+    },
+    {
+      "name": "send_test_email",
+      "description": "Send a minimal diagnostic email to confirm Proton Bridge SMTP credentials and connectivity."
+    },
+    {
+      "name": "set_reply_reminder",
+      "description": "Remind yourself to follow up if nobody answers a message by a date."
+    },
+    {
+      "name": "list_reply_reminders",
+      "description": "List your reply reminders with their state: waiting (the date has not come), due (the date has passed and nobody has answered) or answered (someone other than you wrote in the thread after the…"
+    },
+    {
+      "name": "cancel_reply_reminder",
+      "description": "Delete a reply reminder by the id set_reply_reminder or list_reply_reminders gave."
+    },
+    {
+      "name": "respond_to_invite",
+      "description": "Answer a calendar invitation in a message: accept, decline or tentatively accept."
+    },
+    {
+      "name": "reply_to_email",
+      "description": "Immediately send a reply to an existing email, threading it correctly via In-Reply-To and References headers."
+    },
+    {
+      "name": "reply_all_email",
+      "description": "Immediately reply to all original recipients (sender + all To/CC addresses) of an existing email."
+    },
+    {
+      "name": "forward_email",
+      "description": "Immediately forward an existing email to new recipients, preserving original attachments and prepending an optional note."
+    },
+    {
+      "name": "create_draft",
+      "description": "Save a new outbound message as a local draft (stored in drafts.json in the data directory), optionally syncing it to the Proton Drafts IMAP folder."
+    },
+    {
+      "name": "create_reply_draft",
+      "description": "Create a reply draft for a specific email, pre-filling To, Subject, and quoted body from the original message."
+    },
+    {
+      "name": "create_forward_draft",
+      "description": "Create a forward draft for an existing email, pre-filling the original message as quoted body and preserving its attachments."
+    },
+    {
+      "name": "list_drafts",
+      "description": "List all locally saved drafts with their status, subject, and timestamps."
+    },
+    {
+      "name": "list_remote_drafts",
+      "description": "List draft messages currently stored in the Proton Drafts IMAP folder on the server."
+    },
+    {
+      "name": "get_draft",
+      "description": "Fetch the full content of a single locally saved draft by its draftId."
+    },
+    {
+      "name": "update_draft",
+      "description": "Update an existing locally saved draft's recipients, subject, body, or other fields."
+    },
+    {
+      "name": "sync_draft_to_remote",
+      "description": "Force-push a locally saved draft to the Proton Drafts IMAP folder and return the remote UID."
+    },
+    {
+      "name": "send_draft",
+      "description": "Send a previously saved local draft through Proton Bridge SMTP."
+    },
+    {
+      "name": "schedule_draft",
+      "description": "Queue a saved draft to send at a future time instead of immediately."
+    },
+    {
+      "name": "delete_draft",
+      "description": "Permanently delete a locally saved draft (from drafts.json in the data directory)."
+    },
+    {
+      "name": "get_emails",
+      "description": "Fetch emails from a mailbox folder via live IMAP, defaults to newest first; set sortByUid to asc for oldest first."
+    },
+    {
+      "name": "get_email_by_id",
+      "description": "Fetch the full content of a single email using a composite emailId."
+    },
+    {
+      "name": "get_emails_by_ids",
+      "description": "Fetch full content for multiple emails by composite id in one call (max 25)."
+    },
+    {
+      "name": "search_emails",
+      "description": "Searches mail, newest first."
+    },
+    {
+      "name": "get_folders",
+      "description": "Return all mailbox folders with message counts and unseen counts from the live IMAP session."
+    },
+    {
+      "name": "sync_folders",
+      "description": "Refresh the in-memory folder list from the IMAP server and return the updated list."
+    },
+    {
+      "name": "create_folder",
+      "description": "Create a new mailbox folder via IMAP."
+    },
+    {
+      "name": "rename_folder",
+      "description": "Rename or move a mailbox folder to a new IMAP path."
+    },
+    {
+      "name": "delete_folder",
+      "description": "Delete an empty mailbox folder via IMAP."
+    },
+    {
+      "name": "mark_email_read",
+      "description": "Mark a single email as read or unread by setting the IMAP Seen flag."
+    },
+    {
+      "name": "star_email",
+      "description": "Star or unstar a single email using the IMAP Flagged flag."
+    },
+    {
+      "name": "move_email",
+      "description": "Move a single email to any specified mailbox folder."
+    },
+    {
+      "name": "archive_email",
+      "description": "Move a single email to the standard Archive folder."
+    },
+    {
+      "name": "trash_email",
+      "description": "Move a single email to the Trash folder."
+    },
+    {
+      "name": "restore_email",
+      "description": "Move an email from Trash back to INBOX or to a specified folder."
+    },
+    {
+      "name": "snooze_email",
+      "description": "Move an email out of sight into Folders/MCP-Snoozed and bring it back to its original folder at wakeAt."
+    },
+    {
+      "name": "cancel_snooze",
+      "description": "Wake a snoozed email immediately, moving it back to its original folder before wakeAt."
+    },
+    {
+      "name": "list_snoozed",
+      "description": "List every snoozed email, including its id, status, and wakeAt — use this to rediscover the id needed for cancel_snooze if it was lost with the conversation."
+    },
+    {
+      "name": "create_template",
+      "description": "Save a reusable email template."
+    },
+    {
+      "name": "set_autoresponder",
+      "description": "Set up, change or switch off the automatic reply of one address, and the note that address appends to what it sends."
+    },
+    {
+      "name": "get_brief",
+      "description": "A short briefing of what changed since the last brief: how many messages arrived (from people against automatic), what waits for your reply, replies you are waiting for that are overdue, and mail…"
+    },
+    {
+      "name": "plan_inbox",
+      "description": "Prepare a batch of mailbox changes to be approved at once, without changing anything."
+    },
+    {
+      "name": "approve_plan",
+      "description": "Apply a plan made by plan_inbox: all of it, only the numbers in items, or everything except those in exclude."
+    },
+    {
+      "name": "list_plans",
+      "description": "List the stored triage plans of plan_inbox, newest first: planId, status (open, applying, applied, undone), createdAt, appliedAt, number of items, and whether undo data is still held (undo_plan can…"
+    },
+    {
+      "name": "undo_plan",
+      "description": "Put back what approve_plan changed: moved and archived mail returns to its folder, marked-read mail becomes unread, added labels are removed."
+    },
+    {
+      "name": "define_category",
+      "description": "Define or change an inbox category of the user's own (separate from Proton's built-in categories, which cannot be read or changed here)."
+    },
+    {
+      "name": "list_categories",
+      "description": "The user's own inbox categories for one account: each definition, how many senders corrections have taught it, clashes with Proton's category names, and the latest corrections."
+    },
+    {
+      "name": "categorize_inbox",
+      "description": "Sort recent INBOX mail into the user's own categories (define_category) and say why for each message: matching sender, subject keywords, list/bulk headers, mail from someone you wrote to, earlier…"
+    },
+    {
+      "name": "correct_category",
+      "description": "Tell the categories where a message really belongs."
+    },
+    {
+      "name": "find_commitments",
+      "description": "Look through recent sent mail (promises you made) and received mail from people (promises made to you) for sentences that look like commitments (\"I'll send it by Friday\", \"wyślę do piątku\", \"ich…"
+    },
+    {
+      "name": "set_commitment",
+      "description": "Record a commitment in the local ledger (text, direction mine|theirs, optional due YYYY-MM-DD, with = the other party, emailId = the message it was made in so the thread can be followed), or close…"
+    },
+    {
+      "name": "list_commitments",
+      "description": "The commitment ledger with a state for each open entry: overdue (past its due date), due-today, open, or probably-done (the thread has a newer message from the person who owed it, so it was likely…"
+    },
+    {
+      "name": "get_style_profile",
+      "description": "How the user writes, worked out from their own sent mail on this machine: language, how they open and close, formality, typical length, emoji."
+    },
+    {
+      "name": "get_autoresponder",
+      "description": "Show the automatic reply of one address: the rule, whether it is active now, what this server can do for it (send, draft; background sync running), counts and who wrote while it was on (replied…"
+    },
+    {
+      "name": "preview_autoresponder",
+      "description": "Show what the automatic reply WOULD do with the mail already in the index from the last few days: for each message, whether it would be answered, left as a draft or skipped, why, which rule matched…"
+    },
+    {
+      "name": "suggest_rules",
+      "description": "Scan the mail in the local index and PROPOSE rules: newsletters and other automatic mail that you never open (archive and mark as read, or move to Trash when old), people whose mail you always file…"
+    },
+    {
+      "name": "get_rules",
+      "description": "Show the mailbox rules of one account, the proposals waiting for a decision, and what the rules did lately."
+    },
+    {
+      "name": "set_rule",
+      "description": "Create or change a mailbox rule, or accept a proposal from suggest_rules (proposalId)."
+    },
+    {
+      "name": "delete_rule",
+      "description": "Delete a rule, or dismiss a proposal from suggest_rules (it is then not proposed again)."
+    },
+    {
+      "name": "export_sieve",
+      "description": "Turn the enabled mailbox rules into a Sieve script to paste into Proton's own filters, which run on Proton's servers even while this server is off."
+    },
+    {
+      "name": "apply_rules",
+      "description": "Run the enabled rules (or one, ruleId) on mail that is already in the index."
+    },
+    {
+      "name": "list_templates",
+      "description": "List all saved email templates."
+    },
+    {
+      "name": "get_template",
+      "description": "Get a single saved email template by id."
+    },
+    {
+      "name": "delete_template",
+      "description": "Delete a saved email template."
+    },
+    {
+      "name": "render_template",
+      "description": "Render a saved template's subject and body, substituting {{variable}} placeholders with the given values."
+    },
+    {
+      "name": "delete_email",
+      "description": "Permanently delete a single email via IMAP expunge."
+    },
+    {
+      "name": "update_message_labels",
+      "description": "Add or remove Proton labels on a single message without moving it."
+    },
+    {
+      "name": "update_message_flags",
+      "description": "Add or remove arbitrary IMAP flags on a single message, then verify the server applied them."
+    },
+    {
+      "name": "count_messages",
+      "description": "Count messages matching search criteria."
+    },
+    {
+      "name": "folder_stats",
+      "description": "Return live message count, unseen count, uidNext, and uidValidity for a single mailbox folder."
+    },
+    {
+      "name": "empty_folder",
+      "description": "Permanently delete ALL messages in a folder at once."
+    },
+    {
+      "name": "bulk_move",
+      "description": "Move multiple emails to a target folder in one IMAP pass."
+    },
+    {
+      "name": "bulk_delete",
+      "description": "Delete multiple emails by explicit ID list or by search criteria (from/subject/date/flags)."
+    },
+    {
+      "name": "bulk_update_flags",
+      "description": "Add or remove IMAP flags on multiple messages simultaneously."
+    },
+    {
+      "name": "bulk_update_labels",
+      "description": "Add or remove Proton labels on multiple messages simultaneously."
+    },
+    {
+      "name": "top_senders",
+      "description": "Return a frequency table of the top senders in a folder over a date range."
+    },
+    {
+      "name": "move_thread",
+      "description": "Move all messages in a thread to a destination folder, identified by its RFC 5322 Message-ID header."
+    },
+    {
+      "name": "delete_thread",
+      "description": "Delete all messages in a thread, identified by RFC 5322 Message-ID header."
+    },
+    {
+      "name": "flag_thread",
+      "description": "Add or remove IMAP flags across all messages in a thread, identified by RFC 5322 Message-ID header."
+    },
+    {
+      "name": "create_label",
+      "description": "Create a Proton label (IMAP folder under Labels/ namespace)."
+    },
+    {
+      "name": "rename_label",
+      "description": "Rename a Proton label (IMAP folder under Labels/ namespace)."
+    },
+    {
+      "name": "delete_label",
+      "description": "Delete a Proton label (IMAP folder under Labels/ namespace)."
+    },
+    {
+      "name": "batch_email_action",
+      "description": "Apply one action to a known list of email IDs in a single IMAP pass."
+    },
+    {
+      "name": "apply_thread_action",
+      "description": "Apply a reversible mailbox action to every message in a normalized thread at once."
+    },
+    {
+      "name": "get_email_stats",
+      "description": "Return aggregate mailbox statistics: folder message counts, total unread counts, and a brief analytics sample."
+    },
+    {
+      "name": "get_email_analytics",
+      "description": "Generate sampled mailbox analytics including top senders, busiest hours of day, and volume breakdown by folder."
+    },
+    {
+      "name": "get_contacts",
+      "description": "Return the most frequently contacted email addresses ranked by interaction volume within the analytics sample window."
+    },
+    {
+      "name": "find_contact",
+      "description": "Find a person by name, part of a name, or address and return them as one identity: name, all their addresses (merged ones included), organisation (saved, or guessed from a non-freemail domain), tags…"
+    },
+    {
+      "name": "resolve_recipient",
+      "description": "Turn what the user typed for a recipient (a name, a nickname, a part of a name, or an address that may contain a typo) into a short list of candidates from this account's local contact store, each…"
+    },
+    {
+      "name": "set_contact",
+      "description": "Change what is stored about a person in this account's local contact store: display name, aliases (nicknames that resolve_recipient and find_contact match), notes, tags (vip feeds the…"
+    },
+    {
+      "name": "import_contacts",
+      "description": "Import people from a local vCard (.vcf) file into this account's contact store: name, addresses (a card's addresses become one person), organisation and note."
+    },
+    {
+      "name": "get_volume_trends",
+      "description": "Return daily inbound and outbound message counts for a trailing window."
+    },
+    {
+      "name": "get_connection_status",
+      "description": "Check whether Proton Bridge SMTP and IMAP are reachable and return authentication status for each."
+    },
+    {
+      "name": "get_runtime_status",
+      "description": "Return the server's current runtime state: policy flags (read-only, allow-send, allowed actions), background sync schedule and last-run time, IMAP IDLE watch state, draft store statistics, and local…"
+    },
+    {
+      "name": "list_accounts",
+      "description": "List every configured Proton address (the primary Bridge login plus any additional addresses from PROTONMAIL_ACCOUNTS_JSON), each with its own IMAP/SMTP connection status and local index freshness."
+    },
+    {
+      "name": "run_doctor",
+      "description": "Run a comprehensive production health check covering SMTP auth, IMAP auth, optional IMAP IDLE probe, SQLite index integrity, sync-failed drafts, runtime policy validation, and what this server…"
+    },
+    {
+      "name": "run_background_sync",
+      "description": "Immediately trigger the configured background mailbox sync cycle outside its normal schedule and return its updated status."
+    },
+    {
+      "name": "get_events",
+      "description": "What happened on the accounts while nobody was asking: new unread inbox mail, a snooze that woke or gave up, a reply reminder that came due, a scheduled send that went out or failed, a rule or the…"
+    },
+    {
+      "name": "list_grants",
+      "description": "The delegation grants in force: narrow, expiring permissions the user made with the CLI (grant-create) for sending to named recipients."
+    },
+    {
+      "name": "wait_for_mailbox_changes",
+      "description": "Open an IMAP IDLE session and block until a mailbox change event arrives or the timeout expires."
+    },
+    {
+      "name": "sync_emails",
+      "description": "Incrementally sync email metadata from IMAP into the local SQLite index, using stored checkpoints to avoid re-fetching already-indexed messages."
+    },
+    {
+      "name": "get_index_status",
+      "description": "Return metadata about the local SQLite email index: row count, last sync timestamp, index schema version, per-folder coverage, and the semantic-search embeddings (configured, model, vectors built…"
+    },
+    {
+      "name": "search_indexed_emails",
+      "description": "The default email search: fast, over the local mailbox index that the background sync keeps current (ALL configured accounts by default; pass `account` = address or slug to search only one…"
+    },
+    {
+      "name": "get_labels",
+      "description": "Return normalized Proton folders and labels from the local mailbox index, including message counts per label."
+    },
+    {
+      "name": "get_threads",
+      "description": "Return normalized email threads from the local mailbox index, grouping individual messages into conversations by subject and participants."
+    },
+    {
+      "name": "get_actionable_threads",
+      "description": "Return mailbox threads ranked by reply urgency, filtered to those requiring action."
+    },
+    {
+      "name": "get_inbox_digest",
+      "description": "Return a structured inbox summary: unread counts, top actionable threads, and overdue threads where a reply is pending from you."
+    },
+    {
+      "name": "get_follow_up_candidates",
+      "description": "Return threads that appear overdue for follow-up based on age and pending-on state."
+    },
+    {
+      "name": "find_document_threads",
+      "description": "Find email threads likely containing important document attachments such as invoices, contracts, travel confirmations, or calendar invites."
+    },
+    {
+      "name": "prepare_meeting_context",
+      "description": "Fetch recent threads and communication history for a person or company domain to prepare for a meeting or call."
+    },
+    {
+      "name": "get_thread_brief",
+      "description": "Return a summarized view of a single thread: latest inbound message preview, latest outbound preview, attachment list, and a recommended next action."
+    },
+    {
+      "name": "get_thread_by_id",
+      "description": "Fetch the complete normalized thread record from the local index, including all messages, participants, labels, and full metadata."
+    },
+    {
+      "name": "create_thread_reply_draft",
+      "description": "Create a reply draft from a threadId, automatically selecting the latest inbound message to reply to."
+    },
+    {
+      "name": "list_attachments",
+      "description": "List all attachments on a specific email with stable attachmentIds, filenames, content types, and sizes."
+    },
+    {
+      "name": "get_attachment_content",
+      "description": "Fetch metadata for a specific email attachment and optionally return its base64-encoded content inline."
+    },
+    {
+      "name": "get_attachment_text",
+      "description": "Extract plain text from a text-like attachment (text/plain, text/csv, text/markdown, application/json, application/xml, text/html stripped of markup, text/calendar summarized), a PDF, or a Word…"
+    },
+    {
+      "name": "save_attachments",
+      "description": "Save all qualifying attachments from an email to a directory on disk, with optional filename substring or content-type filters."
+    },
+    {
+      "name": "save_attachment",
+      "description": "Save a single email attachment to disk by its attachmentId and return the written file path."
+    },
+    {
+      "name": "export_email",
+      "description": "Save a message to disk: its full raw source (.eml, the default; for backup or migration), or a printable page (format html or pdf) with headers, body and attachment names, without scripts or remote…"
+    },
+    {
+      "name": "import_email",
+      "description": "Import a raw RFC822 message (.eml content) into a folder via IMAP APPEND."
+    },
+    {
+      "name": "clear_cache",
+      "description": "Evict all in-memory caches: folder list, message metadata, and analytics data."
+    },
+    {
+      "name": "clear_index",
+      "description": "Delete the entire persistent SQLite mailbox index from disk."
+    },
+    {
+      "name": "get_logs",
+      "description": "Return recent in-memory server log entries, filterable by level (debug, info, warn, error)."
+    },
+    {
+      "name": "get_audit_logs",
+      "description": "Return recent entries from the persistent on-disk audit log of all write operations performed by this server."
+    },
+    {
+      "name": "verify_audit_log",
+      "description": "Check the audit log's hash chain: every entry carries a sequence number and the hash of the one before it, so an edited, deleted or reordered entry breaks the chain."
+    },
+    {
+      "name": "search_mail",
+      "description": "Search the local mailbox index like search_indexed_emails (same filters and inline shortcuts, no IMAP connection), plus the metadata stored per message: any header, extracted entities (amounts…"
+    },
+    {
+      "name": "get_email_content",
+      "description": "The cleaned body text of one message (boilerplate, tracking, footers and quoted history removed) and its links with their anchor text and role (button, confirm, unsubscribe, resetPassword…"
+    },
+    {
+      "name": "get_thread_graph",
+      "description": "The reply graph of the conversation a message belongs to, from the local index: each message with its parent (from In-Reply-To/References), the roots, who replied to whom, the messages nobody…"
+    },
+    {
+      "name": "create_contact_list",
+      "description": "Create a named contact list (a group) in this account's local store, for send_to_contact_list."
+    },
+    {
+      "name": "update_contact_list",
+      "description": "Rename a contact list, change its description, or add and remove members (contactIds from find_contact, or addresses)."
+    },
+    {
+      "name": "delete_contact_list",
+      "description": "Delete a contact list."
+    },
+    {
+      "name": "list_contact_lists",
+      "description": "The contact lists of an account: id, name, description and how many members each has."
+    },
+    {
+      "name": "get_contact_list",
+      "description": "One contact list with its members as they resolve now: the address and name each saved contact has today."
+    },
+    {
+      "name": "send_to_contact_list",
+      "description": "Send one email to every member of a contact list, through the same checks as send_email (confirmation, send policy, RESTRICT_OUTBOUND_TO_SELF, approval showing every recipient, undo-send window…"
+    },
+    {
+      "name": "get_filing_candidates",
+      "description": "First step of filing mail by criteria the user states (\"put receipts under label Finance, move newsletters to Folders/Reading\"): returns the emails to classify, newest first, with compact metadata…"
+    },
+    {
+      "name": "file_emails",
+      "description": "Applies the labels and moves you decided for each email (see get_filing_candidates) in one batch."
+    },
+    {
+      "name": "get_related_emails",
+      "description": "Emails about the same thing as a given email or thread, from other conversations: the indexed messages whose meaning is closest (cosine similarity of their embeddings), grouped by thread, best first."
+    },
+    {
+      "name": "create_mail_watch",
+      "description": "Watch for new mail that matches a search (the filters of search_mail: sender, recipient, subject, body words, folder or label, attachments, links, entities)."
+    },
+    {
+      "name": "list_mail_watches",
+      "description": "The mail watches: id, name, filters, mode, status (active, fired, expired), when it expires, and the newest matches (sender and subject)."
+    },
+    {
+      "name": "delete_mail_watch",
+      "description": "Delete a mail watch and its recorded matches."
+    },
+    {
+      "name": "wait_for_mail_match",
+      "description": "Wait until a message matching a watch (watchId) or the filters given here exists, and return it: sender, subject, date, the one-time codes found near words like \"verification code\" or \"OTP\", the…"
+    },
+    {
+      "name": "show_email",
+      "description": "Show one email to the user."
+    },
+    {
+      "name": "show_mailbox",
+      "description": "Show a list of emails to the user."
+    },
+    {
+      "name": "get_email_excerpt",
+      "description": "Read the part of an email the user pointed at in the mail app (show_email): characters start to end of the email's text, as a comment or button in the app referenced them with their checksum."
+    }
+  ]
 }
