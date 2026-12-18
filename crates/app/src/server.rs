@@ -8,6 +8,7 @@ use pmb_core::{
     logger::logger,
     package_info::PACKAGE_VERSION,
 };
+use pmb_tools::resources::RESOURCE_TEMPLATES;
 use rmcp::{
     ErrorData, RoleServer, ServerHandler, ServiceExt,
     model::{
@@ -16,7 +17,7 @@ use rmcp::{
         GetPromptResult, Implementation, InputResponses, JsonObject, ListPromptsResult,
         ListResourceTemplatesResult, ListResourcesResult, ListToolsResult, PaginatedRequestParams,
         Prompt, PromptMessage, ProtocolVersion, ReadResourceRequestParams, ReadResourceResponse,
-        ReadResourceResult, Resource, Role, ServerCapabilities, ServerConfig,
+        ReadResourceResult, Resource, ResourceTemplate, Role, ServerCapabilities, ServerConfig,
         SubscribeRequestParams, SubscriptionFilter, UnsubscribeRequestParams,
     },
     service::{Peer, RequestContext, SubscriptionContext, SubscriptionSink},
@@ -270,9 +271,16 @@ impl McpServer<NotConfigured> {
 impl<D: ToolDispatcher> ServerHandler for McpServer<D> {
     fn get_info(&self) -> ServerConfig {
         let info = Implementation::new(SERVER_NAME, PACKAGE_VERSION);
+        // Prompts and the resource lists need no mailbox, so a directory probing the server before setup sees them.
         if !self.configured {
-            return ServerConfig::new(ServerCapabilities::builder().enable_tools().build())
-                .with_server_info(info);
+            return ServerConfig::new(
+                ServerCapabilities::builder()
+                    .enable_tools()
+                    .enable_resources()
+                    .enable_prompts()
+                    .build(),
+            )
+            .with_server_info(info);
         }
         let mut capabilities = ServerCapabilities::builder()
             .enable_tools()
@@ -362,13 +370,6 @@ impl<D: ToolDispatcher> ServerHandler for McpServer<D> {
         _: Option<PaginatedRequestParams>,
         _: RequestContext<RoleServer>,
     ) -> Result<ListPromptsResult, ErrorData> {
-        if !self.configured {
-            return Err(ErrorData::new(
-                ErrorCode::METHOD_NOT_FOUND,
-                "Method not found",
-                None,
-            ));
-        }
         let prompts = listed_prompts(self.toolset)
             .map(|prompt| {
                 let mut value = json!({ "name": prompt.name, "title": prompt.title, "description": prompt.description });
@@ -397,13 +398,6 @@ impl<D: ToolDispatcher> ServerHandler for McpServer<D> {
         request: GetPromptRequestParams,
         _: RequestContext<RoleServer>,
     ) -> Result<GetPromptResponse, ErrorData> {
-        if !self.configured {
-            return Err(ErrorData::new(
-                ErrorCode::METHOD_NOT_FOUND,
-                "Method not found",
-                None,
-            ));
-        }
         let Some(prompt) = listed_prompts(self.toolset).find(|prompt| prompt.name == request.name)
         else {
             let available: Vec<&str> = listed_prompts(self.toolset).map(|p| p.name).collect();
@@ -458,13 +452,6 @@ impl<D: ToolDispatcher> ServerHandler for McpServer<D> {
         request: Option<PaginatedRequestParams>,
         _: RequestContext<RoleServer>,
     ) -> Result<ListResourcesResult, ErrorData> {
-        if !self.configured {
-            return Err(ErrorData::new(
-                ErrorCode::METHOD_NOT_FOUND,
-                "Method not found",
-                None,
-            ));
-        }
         let cursor = request
             .and_then(|params| params.cursor)
             .map_or(0, |cursor| parse_cursor(&cursor));
@@ -488,17 +475,24 @@ impl<D: ToolDispatcher> ServerHandler for McpServer<D> {
         Ok(result)
     }
 
-    // The reference registers no handler for resources/templates/list.
     async fn list_resource_templates(
         &self,
         _: Option<PaginatedRequestParams>,
         _: RequestContext<RoleServer>,
     ) -> Result<ListResourceTemplatesResult, ErrorData> {
-        Err(ErrorData::new(
-            ErrorCode::METHOD_NOT_FOUND,
-            "Method not found",
-            None,
-        ))
+        let templates = RESOURCE_TEMPLATES
+            .iter()
+            .map(|spec| {
+                let template = ResourceTemplate::new(spec.uri_template, spec.name)
+                    .with_title(spec.title)
+                    .with_description(spec.description);
+                match spec.mime_type {
+                    Some(mime) => template.with_mime_type(mime),
+                    None => template,
+                }
+            })
+            .collect();
+        Ok(ListResourceTemplatesResult::with_all_items(templates))
     }
 
     async fn read_resource(
@@ -506,13 +500,6 @@ impl<D: ToolDispatcher> ServerHandler for McpServer<D> {
         request: ReadResourceRequestParams,
         ctx: RequestContext<RoleServer>,
     ) -> Result<ReadResourceResponse, ErrorData> {
-        if !self.configured {
-            return Err(ErrorData::new(
-                ErrorCode::METHOD_NOT_FOUND,
-                "Method not found",
-                None,
-            ));
-        }
         Ok(self
             .dispatcher
             .read_resource(&request.uri, ctx)
