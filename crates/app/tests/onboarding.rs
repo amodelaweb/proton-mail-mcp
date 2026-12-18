@@ -454,3 +454,134 @@ async fn sync_full_until_complete_finishes_the_first_index_and_index_status_watc
         "[index] Indexing 100.0% | 136/136 messages | 7/7 folders"
     );
 }
+
+// ---- the high-water mark after the first index ----------------------------------------------------------------------
+
+fn sparse(uids: impl Iterator<Item = u32>) -> Vec<pmb_mail::testing::fake_bridge::FakeMessage> {
+    uids.map(|uid| {
+        create_message(
+            uid,
+            MessageOptions {
+                subject: Some(format!("Promo {uid}")),
+                ..MessageOptions::default()
+            },
+        )
+    })
+    .collect()
+}
+
+async fn promo_bridge(messages: Vec<pmb_mail::testing::fake_bridge::FakeMessage>) -> FakeBridge {
+    FakeBridge::start(FakeBridgeOptions {
+        accounts: vec![("owner@example.com".into(), "bridge-secret".into())],
+        folders: vec![
+            ("INBOX".into(), folder(1, 5, "Inbox")),
+            ("Folders/Promo".into(), FakeFolder::new(9, messages)),
+        ],
+        certificate: Some(make_certificate()),
+        ..FakeBridgeOptions::default()
+    })
+    .await
+}
+
+fn promo_checkpoint(index: &LocalIndexService) -> pmb_core::types::MailboxSyncCheckpoint {
+    index
+        .get_sync_checkpoint_map()
+        .unwrap()
+        .get("Folders/Promo")
+        .cloned()
+        .unwrap()
+}
+
+fn promo_rows(index: &LocalIndexService) -> usize {
+    index
+        .search(&pmb_core::types::SearchEmailsInput {
+            folder: Some("Folders/Promo".into()),
+            limit: Some(1000),
+            ..pmb_core::types::SearchEmailsInput::default()
+        })
+        .unwrap()
+        .total
+}
+
+/// 1,000 messages with Bridge-like sparse UIDs, windows of 100, then the background sync as production runs it
+/// (every real folder, full): the mark ends at the top and no catch-up is left.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn after_the_first_index_of_a_big_sparse_folder_the_mark_is_at_the_top() {
+    let bridge = promo_bridge(sparse((1..=1000).map(|i| i * 3 + (i % 7)))).await;
+    let dir = tempfile::tempdir().unwrap();
+    let (imap, index) = services(&config(bridge.port, &dir));
+    let options = FirstIndexOptions {
+        window: 100,
+        deadline: None,
+    };
+    assert!(
+        run_first_index(&imap, &index, options, |_| {})
+            .await
+            .unwrap()
+            .complete()
+    );
+    let checkpoints = index
+        .get_sync_checkpoint_map()
+        .unwrap()
+        .into_iter()
+        .collect();
+    let snapshot = imap
+        .collect_emails_for_index(pmb_mail::simple_imap::SyncEmailsInput {
+            folder: Some("*".into()),
+            full: true,
+            limit_per_folder: Some(100),
+            checkpoints: Some(checkpoints),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    index
+        .record_snapshot(&pmb_index::SnapshotInput {
+            folders: snapshot.folders,
+            folder_list_complete: true,
+            emails: snapshot.emails,
+            synced_at: snapshot.synced_at,
+            folder_stats: snapshot.folder_stats,
+        })
+        .unwrap();
+    let checkpoint = promo_checkpoint(&index);
+    assert_eq!(
+        checkpoint.highest_uid,
+        Some(checkpoint.uid_next.unwrap() - 1),
+        "{checkpoint:?}"
+    );
+    assert_eq!(checkpoint.incremental_resume_uid, None, "{checkpoint:?}");
+    assert_eq!(promo_rows(&index), 1000);
+}
+
+/// Bridge still importing: the folder held 48 messages when its first index finished, then 1,000 more arrived. The
+/// first index is not complete until they are in the index too, and it walks them without waiting for later syncs.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn mail_that_arrives_after_a_folder_was_first_indexed_is_indexed_before_the_first_index_counts_as_done()
+ {
+    let bridge = promo_bridge(sparse(1..=48)).await;
+    let dir = tempfile::tempdir().unwrap();
+    let (imap, index) = services(&config(bridge.port, &dir));
+    let options = || FirstIndexOptions {
+        window: 100,
+        deadline: None,
+    };
+    assert!(
+        run_first_index(&imap, &index, options(), |_| {})
+            .await
+            .unwrap()
+            .complete()
+    );
+    assert_eq!(promo_checkpoint(&index).highest_uid, Some(48));
+    for message in sparse(49..=1048) {
+        bridge.add_message("Folders/Promo", message);
+    }
+    let progress = run_first_index(&imap, &index, options(), |_| {})
+        .await
+        .unwrap();
+    assert!(progress.complete());
+    let checkpoint = promo_checkpoint(&index);
+    assert_eq!(checkpoint.highest_uid, Some(1048), "{checkpoint:?}");
+    assert_eq!(checkpoint.incremental_resume_uid, None, "{checkpoint:?}");
+    assert_eq!(promo_rows(&index), 1048);
+}

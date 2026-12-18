@@ -856,6 +856,25 @@ pub struct MailboxSyncCheckpoint {
     pub flag_sweep: Option<FlagSweep>,
 }
 
+impl MailboxSyncCheckpoint {
+    /// Every message of the folder is in the index, as of this checkpoint's view of it (`uid_next`): history walked
+    /// back to UID 1 (or the folder was empty), and no newer mail left to catch up.
+    pub fn history_complete(&self) -> bool {
+        self.strategy == Some(SyncStrategy::Empty)
+            || (self.backfilled_to_uid.is_some_and(|uid| uid <= 1)
+                && self.incremental_resume_uid.is_none()
+                && self.reaches(self.uid_next))
+    }
+
+    /// The high-water mark reaches the top of a folder whose next UID is `uid_next` (unknown counts as reached).
+    pub fn reaches(&self, uid_next: Option<u32>) -> bool {
+        uid_next.is_none_or(|next| {
+            self.highest_uid
+                .is_some_and(|highest| u64::from(highest) + 1 >= u64::from(next))
+        })
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct IndexHistoryEntry {

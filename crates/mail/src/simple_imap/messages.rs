@@ -3133,16 +3133,10 @@ impl SimpleImapService {
             });
         }
         // Only a window that reaches the top may move the high-water mark: a backfill or bounded catch-up window
-        // would roll it back and make every later sync see "new" mail again.
+        // would roll it back and make every later sync see "new" mail again. One that does covers every UID up to the
+        // top, whichever of them still exist.
         let highest_uid = if end == plan.highest_known_uid {
-            Some(
-                emails
-                    .iter()
-                    .map(|e| e.uid)
-                    .max()
-                    .filter(|m| *m != 0)
-                    .unwrap_or(plan.highest_known_uid),
-            )
+            Some(plan.highest_known_uid)
         } else {
             Some(
                 checkpoint
