@@ -39,6 +39,9 @@ none
 
 ## Checklist 📝
 
+- [ ] 🙇 I have reviewed my own diff
+- [ ] 🧪 New behaviour has tests that fail without the change
+- [ ] ⚠️ No new warnings (clippy, tests, build)
 - [ ] 🔒 No credentials, real addresses or mail content in fixtures, logs or errors
 - [ ] 🛡️ New write paths respect the mode and have a read-only refusal test
 - [ ] 📖 README / docs updated for new tools, variables or commands; `docs/cli.md` regenerated
