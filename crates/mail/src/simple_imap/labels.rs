@@ -578,23 +578,37 @@ impl SimpleImapService {
         });
     }
 
-    /// Marks a read in progress until the guard is dropped: background work (`wait_for_reads`) pauses meanwhile.
-    pub(crate) fn reading(&self) -> super::PendingGuard<'_> {
+    /// Marks an interactive call (a read, a write, a tool call) in progress until the guard is dropped: background
+    /// work (`wait_for_reads`) pauses meanwhile and INTERACTIVE_QUIET_MS after.
+    pub fn reading(&self) -> super::InteractiveGuard<'_> {
         self.label_readers.fetch_add(1, Ordering::SeqCst);
-        super::PendingGuard(&self.label_readers)
+        super::InteractiveGuard {
+            active: &self.label_readers,
+            ended_at: &self.interactive_ended_at,
+        }
     }
 
-    /// The gate of background-class work: returns once no read (a message read or a label lookup) is running.
+    /// The gate of background-class work: returns once no interactive call is queued or running and the last one ended
+    /// INTERACTIVE_QUIET_MS ago (ADR-029). At once on the task of an interactive call, which waits for nothing of its
+    /// own.
     pub(crate) async fn wait_for_reads(&self) {
-        while self.label_readers.load(Ordering::SeqCst) > 0 {
+        if super::in_interactive_task() {
+            return;
+        }
+        while self.label_readers.load(Ordering::SeqCst) > 0
+            || super::now_ms() - self.interactive_ended_at.load(Ordering::SeqCst)
+                < super::INTERACTIVE_QUIET_MS
+        {
             tokio::time::sleep(WARMUP_PAUSE).await;
         }
     }
 
-    /// The background-class connection (label warm-up, enrichment): never one a read uses.
+    /// The background-class connection (sync, label warm-up, enrichment): never one an interactive call uses, and
+    /// taken only once interactive calls leave room (`wait_for_reads`).
     pub(crate) async fn background_connection(
         &self,
     ) -> Result<tokio::sync::MutexGuard<'_, Option<super::conn::Conn>>> {
+        self.wait_for_reads().await;
         let slot = &self.label_warm_slot;
         let mut guard = slot.lock().await;
         self.ensure_connected(&mut guard).await?;
@@ -625,7 +639,7 @@ impl SimpleImapService {
         tokio::join!(self.connect_label_pool(), async {
             let _ = self.connect().await;
         });
-        let Ok(folders) = self.get_folder_structure().await else {
+        let Ok(folders) = self.background_folder_structure().await else {
             return;
         };
         let labels: Vec<String> = folders

@@ -178,6 +178,15 @@ impl std::fmt::Debug for Dispatcher {
     }
 }
 
+/// Not interactive calls for the background-work pause: the tools that wait for mail to arrive (for minutes, while the
+/// sync that finds it must run), and the ones that ask for a sync and wait for it (it would wait for them).
+const WAITING_TOOLS: [&str; 4] = [
+    "wait_for_mailbox_changes",
+    "wait_for_mail_match",
+    "run_background_sync",
+    "sync_emails",
+];
+
 impl Dispatcher {
     /// Builds every account's services. Nothing connects and no background work starts until
     /// [`Self::start_background_work`].
@@ -222,7 +231,16 @@ impl Dispatcher {
         let mut call = Call::new(name, args);
         let ctx = &*self.ctx;
         let as_protocol = tool_errors_as_protocol();
-        let mut result = match Box::pin(self.run(&mut call, client)).await {
+        // A tool call is interactive: background work on every account pauses while it runs and briefly after
+        // (ADR-029). The waiting tools are left out, or a long wait for mail would stop the sync that finds it.
+        let bundles = ctx.accounts.all().to_vec();
+        let services: Vec<&pmb_mail::SimpleImapService> = if WAITING_TOOLS.contains(&name) {
+            Vec::new()
+        } else {
+            bundles.iter().map(|bundle| &*bundle.imap).collect()
+        };
+        let run = pmb_mail::simple_imap::interactive_scope(&services, self.run(&mut call, client));
+        let mut result = match Box::pin(run).await {
             Ok(result) => result,
             Err(error) => Box::pin(self.shape_error(error, &call, as_protocol)).await?,
         };

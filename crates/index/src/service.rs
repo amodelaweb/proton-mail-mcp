@@ -1553,7 +1553,7 @@ impl Session<'_> {
         listed = excluded.listed,
         subscribed = excluded.subscribed,
         flags_json = excluded.flags_json,
-        -- A sync's folder list carries counts only for the folders it opened (ADR-028): the others keep theirs.
+        -- A sync's folder list carries counts only for the folders it opened (ADR-029): the others keep theirs.
         messages = COALESCE(excluded.messages, folders.messages),
         unseen = COALESCE(excluded.unseen, folders.unseen),
         uid_next = COALESCE(excluded.uid_next, folders.uid_next),

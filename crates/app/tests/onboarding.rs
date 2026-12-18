@@ -312,8 +312,10 @@ async fn a_server_holding_the_sync_lease_finishes_the_first_index_on_its_own() {
         Arc::clone(&imap),
         Arc::clone(&index),
     ));
+    // The folder list once: polling Bridge would be an interactive call every 100 ms, which holds background work
+    // off (ADR-029).
+    let folders = imap.get_folders(true).await.unwrap();
     let done = || async {
-        let folders = imap.get_folders(true).await.unwrap();
         first_index_estimate(&folders, &index.get_sync_checkpoint_map().unwrap()).is_none()
     };
 

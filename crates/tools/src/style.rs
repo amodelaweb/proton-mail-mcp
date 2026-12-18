@@ -113,11 +113,13 @@ fn job_for(bundle: &Bundle, path: &Path, limit: i64) -> Job {
         return job.clone();
     }
     let (bundle, key) = (bundle.clone(), path.to_path_buf());
-    // Spawned, so the build goes on when the caller stops waiting.
+    // Spawned, so the build goes on when the caller stops waiting. It is that call's work: it does not wait for the
+    // call's own interactive mark (ADR-029).
     let task = tokio::spawn(async move {
-        let result = build_and_store(bundle, key.clone(), limit)
-            .await
-            .map_err(|error| error.to_string());
+        let result =
+            pmb_mail::simple_imap::on_interactive_task(build_and_store(bundle, key.clone(), limit))
+                .await
+                .map_err(|error| error.to_string());
         BUILDING
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
