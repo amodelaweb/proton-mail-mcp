@@ -3189,10 +3189,25 @@ impl SimpleImapService {
             }
         }
         self.state().last_sync_at = Some(synced_at.clone());
+        // The folder list from LIST (cached, or on the background connection), with this pass's own counts for the
+        // folders it opened: no STATUS sweep of every folder after each pass (ADR-028). The index keeps the last
+        // counts it had for the others.
+        let mut folders = self.background_folder_structure().await?;
+        let fresh = |folder: &mut FolderInfo| {
+            if let Some(stat) = folder_stats.iter().find(|s| s.folder == folder.path) {
+                folder.messages = stat.total;
+                folder.uid_next = stat.uid_next;
+            }
+        };
+        folders.iter_mut().for_each(fresh);
+        // The cached counts too: the first index reads them to see mail that arrived after its walk.
+        if let Some((cached, _)) = &mut self.state().folder_cache {
+            cached.iter_mut().for_each(fresh);
+        }
         Ok(CollectResult {
             synced_at,
             full,
-            folders: self.get_folders(true).await?,
+            folders,
             folder_stats,
             emails,
             complete: remaining.is_empty() && failed_folders.is_empty(),

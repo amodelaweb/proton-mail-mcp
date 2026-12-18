@@ -804,8 +804,9 @@ pub async fn run_first_index(
     options: FirstIndexOptions,
     mut on_progress: impl FnMut(&FirstIndexProgress) + Send,
 ) -> Result<FirstIndexProgress, String> {
+    // On the background connection, cached for a few minutes: never the connections tool calls use (ADR-028).
     let mut folders: Vec<_> = imap
-        .get_folders(true)
+        .get_folders_in_background()
         .await
         .map_err(|error| error.to_string())?
         .into_iter()

@@ -1553,9 +1553,10 @@ impl Session<'_> {
         listed = excluded.listed,
         subscribed = excluded.subscribed,
         flags_json = excluded.flags_json,
-        messages = excluded.messages,
-        unseen = excluded.unseen,
-        uid_next = excluded.uid_next,
+        -- A sync's folder list carries counts only for the folders it opened (ADR-028): the others keep theirs.
+        messages = COALESCE(excluded.messages, folders.messages),
+        unseen = COALESCE(excluded.unseen, folders.unseen),
+        uid_next = COALESCE(excluded.uid_next, folders.uid_next),
         -- A snapshot with no stat for this folder (e.g. the folder-list-only commit of a partial
         -- sync) must not claim the folder was just indexed, or erase its last count.
         last_indexed_at = COALESCE(excluded.last_indexed_at, folders.last_indexed_at),
