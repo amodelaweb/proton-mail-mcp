@@ -23,7 +23,8 @@
     ".": {
       "package-name": "proton-mail-mcp",
       "extra-files": [
-        { "type": "toml", "path": "Cargo.toml", "jsonpath": "$.workspace.package.version" }
+        { "type": "toml", "path": "Cargo.toml", "jsonpath": "$.workspace.package.version" },
+        { "type": "json", "path": "plugin.json", "jsonpath": "$.version" }
       ]
     }
   }

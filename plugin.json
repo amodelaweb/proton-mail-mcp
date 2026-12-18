@@ -1,0 +1,15 @@
+{
+  "$schema": "https://agent-plugins.org/schemas/1.1.0/plugin.schema.json",
+  "name": "proton-mail-mcp",
+  "displayName": "Proton Mail MCP",
+  "version": "1.3.8",
+  "description": "Read, search, organise and send Proton Mail through Proton Mail Bridge, with safe modes",
+  "author": {
+    "name": "amodelaweb",
+    "url": "https://github.com/amodelaweb"
+  },
+  "homepage": "https://github.com/amodelaweb/proton-mail-mcp#readme",
+  "repository": "https://github.com/amodelaweb/proton-mail-mcp",
+  "license": "MIT",
+  "keywords": ["proton", "proton-mail", "email", "imap", "smtp", "mcp"]
+}
