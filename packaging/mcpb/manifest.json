@@ -695,7 +695,7 @@
     },
     {
       "name": "get_attachment_content",
-      "description": "Fetch metadata for a specific email attachment and optionally return its base64-encoded content inline."
+      "description": "Fetch an email attachment: its metadata, its text when it is text-like, and the file itself on request."
     },
     {
       "name": "get_attachment_text",
