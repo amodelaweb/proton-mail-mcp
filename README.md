@@ -40,7 +40,7 @@ Pick one:
   [Linux ARM](https://github.com/amodelaweb/proton-mail-mcp/releases/latest/download/proton-mail-mcp-linux-arm64.mcpb).
   Claude Desktop asks for your Proton address and the Bridge password. For Safety mode, type `drafts` to start.
 - **mcprush:** open [Proton Mail MCP on mcprush](https://mcprush.com/amodelaweb/proton-mail-mcp) and follow the
-  install steps it shows for your MCP app.
+  install steps it shows for your MCP app. Set the variables in [What to set](#what-to-set).
 - **Homebrew** (macOS, Linux): `brew tap amodelaweb/tap && brew install proton-mail-mcp`
 - **Manual:** download the archive for your system from the
   [latest release](https://github.com/amodelaweb/proton-mail-mcp/releases/latest) and put `proton-mail-mcp` on your
@@ -59,6 +59,21 @@ Reopen Claude Desktop. Setup puts you in `drafts` mode, where Claude can read ma
 To check it works, ask Claude to *"run the Proton Mail doctor"*.
 
 Setup also starts indexing your mail in the background. Close it whenever you like; it picks up where it stopped.
+
+### What to set
+
+Any MCP app that starts `proton-mail-mcp mcp` needs two values. The rest have defaults that fit a standard Bridge.
+
+| Variable | Needed | What to put |
+|---|---|---|
+| `PROTONMAIL_USERNAME` | yes | Your Proton Mail address, e.g. `you@proton.me` |
+| `PROTONMAIL_PASSWORD` | yes | The Bridge password from the Bridge app, not your Proton password. Or use `PROTONMAIL_PASSWORD_COMMAND` (a command that prints it) or `PROTONMAIL_PASSWORD_FILE` |
+| `PROTONMAIL_MODE` | recommended | `read-only`, `drafts`, `assisted` or `full`. Unset means `full`; start with `drafts` |
+| `PROTONMAIL_IMAP_HOST`, `PROTONMAIL_IMAP_PORT` | only if changed | Bridge's IMAP address, default `127.0.0.1` and `1143` |
+| `PROTONMAIL_SMTP_HOST`, `PROTONMAIL_SMTP_PORT` | only if changed | Bridge's SMTP address, default `127.0.0.1` and `1025` |
+
+Bridge picks other ports when 1143 or 1025 are taken: check Bridge's settings if the doctor can't connect. Every other
+setting is in the [configuration reference](#configuration-reference).
 
 ## Use it from other apps
 
