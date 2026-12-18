@@ -53,8 +53,8 @@ use crate::index_refresh::{RefreshInput, maybe_refresh_local_index, on_index};
 use crate::resources::{draft_source, email_source, email_source_of, thread_source};
 use crate::results::{Source, create_text_result, text_result};
 use crate::sending::{
-    ensure_send_confirmed, flag, original_attachments, priority_of, require_valid_from,
-    require_valid_reply_to, sent_copy_token, shown,
+    ensure_send_confirmed, flag, original_attachments, priority_of, read_original,
+    require_valid_from, require_valid_reply_to, sent_copy_token, shown,
 };
 
 /// Test seam for the window between the delegation gate's read of a draft and the send handler's own read (another
@@ -305,7 +305,7 @@ async fn create_reply_draft(ctx: &ToolContext, call: &Call) -> ToolResult {
     ensure_mailbox_write_allowed(&ctx.config.runtime)?;
     let (read_bundle, email_id) =
         ctx.resolve_account_for_email_id(&require_string(args, "emailId")?)?;
-    let detail = read_bundle.imap.get_email_by_id(&email_id).await?;
+    let detail = read_original(&read_bundle.imap, &email_id, "create_reply_draft").await?;
     let body = require_string(args, "body")?;
     flag(args, "isHtml", false)?;
     let attachments = optional_attachment_list(args.get("attachments"))?;
@@ -330,7 +330,7 @@ async fn create_forward_draft(ctx: &ToolContext, call: &Call) -> ToolResult {
     ensure_mailbox_write_allowed(&ctx.config.runtime)?;
     let (read_bundle, email_id) =
         ctx.resolve_account_for_email_id(&require_string(args, "emailId")?)?;
-    let detail = read_bundle.imap.get_email_by_id(&email_id).await?;
+    let detail = read_original(&read_bundle.imap, &email_id, "create_forward_draft").await?;
     let to = parse_emails(Some(&require_address_list(args, "to")?));
     let cc = parse_emails(optional_address_list(args, "cc").as_deref());
     let bcc = parse_emails(optional_address_list(args, "bcc").as_deref());
@@ -679,7 +679,7 @@ async fn create_thread_reply_draft(ctx: &ToolContext, call: &Call) -> ToolResult
     .ok_or_else(|| {
         ToolError::invalid_params("Unable to resolve a reply target from the thread.")
     })?;
-    let detail = bundle.imap.get_email_by_id(&target).await?;
+    let detail = read_original(&bundle.imap, &target, "create_thread_reply_draft").await?;
     let body = require_string(args, "body")?;
     flag(args, "isHtml", false)?;
     let attachments = optional_attachment_list(args.get("attachments"))?;

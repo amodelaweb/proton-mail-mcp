@@ -155,3 +155,58 @@ async fn without_a_delay_reply_to_email_sends_immediately() {
     assert!(data.contains("In-Reply-To: <m1@fake.bridge>"), "{data}");
     assert_eq!(answer.json["repliedTo"], inbox_id(1));
 }
+
+// Production: a reply whose read of the original timed out was sent again by the agent as a new email, which lost the
+// thread and the quote. The error says nothing went out and to retry the same tool.
+#[tokio::test]
+async fn a_reply_or_forward_whose_original_cannot_be_read_says_nothing_was_sent_and_to_retry_it() {
+    let thread = "would leave the thread and drop the quoted original.";
+    let forward = "would drop the original message and its attachments.";
+    for (tool, args, expected) in [
+        (
+            "reply_to_email",
+            json!({ "body": "thanks" }),
+            format!("Nothing was sent. Retry reply_to_email; sending a new email instead {thread}"),
+        ),
+        (
+            "reply_all_email",
+            json!({ "body": "thanks" }),
+            format!(
+                "Nothing was sent. Retry reply_all_email; sending a new email instead {thread}"
+            ),
+        ),
+        (
+            "forward_email",
+            json!({ "to": "bob@example.com", "body": "fyi" }),
+            format!("Nothing was sent. Retry forward_email; sending a new email instead {forward}"),
+        ),
+        (
+            "create_reply_draft",
+            json!({ "body": "thanks" }),
+            format!(
+                "No draft was saved. Retry create_reply_draft; drafting a new email instead {thread}"
+            ),
+        ),
+        (
+            "create_forward_draft",
+            json!({ "to": "bob@example.com", "body": "fyi" }),
+            format!(
+                "No draft was saved. Retry create_forward_draft; drafting a new email instead {forward}"
+            ),
+        ),
+    ] {
+        let rig = one_account(0).await;
+        rig.bridges[0].fail_next("UID FETCH", "NO fetch broke");
+        let mut args = args;
+        args["emailId"] = json!(inbox_id(1));
+        let answer = rig.call(tool, args).await;
+        assert!(answer.error, "{tool}: {}", answer.text);
+        assert!(
+            answer.text.contains("fetch broke"),
+            "{tool}: {}",
+            answer.text
+        );
+        assert!(answer.text.contains(&expected), "{tool}: {}", answer.text);
+        assert!(rig.sent(0).is_empty(), "{tool}");
+    }
+}
