@@ -2326,8 +2326,7 @@ impl Session<'_> {
                             .filter(|s| *s > 0)
                             .map(|s| js_round(indexed as f64 / s as f64 * 100.0).min(100.0)),
                         // A folder with no messages has nothing to walk back through.
-                        history_complete: c.strategy == Some(SyncStrategy::Empty)
-                            || c.backfilled_to_uid.is_some_and(|u| u <= 1),
+                        history_complete: c.history_complete(),
                     }
                 })
                 .collect(),

@@ -543,7 +543,11 @@ async fn index_covers_every_folder(bundle: &Bundle) -> bool {
     folders.iter().all(|folder| {
         synced
             .get(folder)
-            .is_some_and(|checkpoint| checkpoint.incremental_resume_uid.is_none())
+            // No catch-up pending, and the mark at the folder's top: mail Bridge added after the walk is not in it.
+            .is_some_and(|checkpoint| {
+                checkpoint.incremental_resume_uid.is_none()
+                    && checkpoint.reaches(checkpoint.uid_next)
+            })
     })
 }
 

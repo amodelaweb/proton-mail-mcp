@@ -739,9 +739,13 @@ pub fn selectable(folder: &pmb_core::types::FolderInfo) -> bool {
             .any(|flag| flag.eq_ignore_ascii_case("\\noselect"))
 }
 
-fn history_complete(checkpoint: &MailboxSyncCheckpoint) -> bool {
-    checkpoint.strategy == Some(pmb_core::types::SyncStrategy::Empty)
-        || checkpoint.backfilled_to_uid.is_some_and(|uid| uid <= 1)
+/// The folder's mail is all in the index: its history, and anything that arrived since its checkpoint (the folder's
+/// UIDNEXT now, from the folder list) — Bridge may still be importing a folder when its history walk finishes.
+fn history_complete(
+    checkpoint: &MailboxSyncCheckpoint,
+    folder: &pmb_core::types::FolderInfo,
+) -> bool {
+    checkpoint.history_complete() && checkpoint.reaches(folder.uid_next)
 }
 
 /// How much of the first full index is done, from the folder list and the checkpoints alone (no message is read):
@@ -756,7 +760,7 @@ pub fn first_index_estimate(
         let messages = folder.messages.unwrap_or(0) as f64;
         total += messages;
         match checkpoints.get(&folder.path) {
-            Some(checkpoint) if history_complete(checkpoint) => covered += messages,
+            Some(checkpoint) if history_complete(checkpoint, folder) => covered += messages,
             Some(checkpoint) => {
                 complete = false;
                 if let (Some(floor), Some(highest)) =
@@ -809,9 +813,13 @@ pub async fn run_first_index(
         .collect();
     folders.sort_by_key(|f| !f.path.eq_ignore_ascii_case("INBOX"));
     let checkpoints = blocking(index, LocalIndexService::get_sync_checkpoint_map).await?;
-    let pending = |path: &str| !checkpoints.get(path).is_some_and(history_complete);
+    let pending = |folder: &pmb_core::types::FolderInfo| {
+        !checkpoints
+            .get(&folder.path)
+            .is_some_and(|checkpoint| history_complete(checkpoint, folder))
+    };
     // The exact per-folder counts cost a full status read: only when there is something to do.
-    let counts: HashMap<String, u64> = if folders.iter().any(|f| pending(&f.path)) {
+    let counts: HashMap<String, u64> = if folders.iter().any(&pending) {
         blocking(index, LocalIndexService::get_status)
             .await?
             .history
@@ -826,7 +834,7 @@ pub async fn run_first_index(
             .iter()
             .map(|f| {
                 let total = f.messages.unwrap_or(0);
-                let complete = !pending(&f.path);
+                let complete = !pending(f);
                 FolderIndexProgress {
                     folder: f.path.clone(),
                     indexed: if complete {
