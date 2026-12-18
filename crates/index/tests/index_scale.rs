@@ -5,7 +5,9 @@
 
 mod common;
 
-use std::time::{Duration, Instant};
+use std::time::Duration;
+
+use cpu_time::ThreadTime;
 
 use common::{service, snapshot, temp_dir};
 use pmb_core::types::SearchEmailsInput;
@@ -121,15 +123,49 @@ fn reads(index: &LocalIndexService) {
     }
 }
 
-/// (snapshot write, reads, then one small incremental sync of 40 messages on top).
-fn run(n: usize) -> (Duration, Duration, Duration) {
+/// The snapshot write of a fixed small mailbox, in this thread's CPU time: what one unit of index work costs right now.
+fn reference_write() -> Duration {
+    let dir = temp_dir();
+    let index = service(dir.path());
+    let input = snapshot(workload(REFERENCE_SIZE));
+    let started = ThreadTime::now();
+    index.record_snapshot(&input).unwrap();
+    let elapsed = started.elapsed();
+    index.close();
+    elapsed
+}
+
+/// The reference mailbox: small enough to cost little, big enough to measure.
+const REFERENCE_SIZE: usize = 500;
+
+/// One run at `n` messages: the snapshot write, reads, then one small incremental sync of 40 messages on top, each in
+/// this thread's CPU time (the index runs in-process on it, and wall-clock time on a busy machine measures the load),
+/// and the reference write measured around the snapshot write.
+struct Run {
+    write: Duration,
+    read: Duration,
+    incremental: Duration,
+    reference: Duration,
+}
+
+impl Run {
+    /// The snapshot write in reference writes. A busy machine slows this thread too (an efficiency core, shared
+    /// caches), but it slows the reference measured beside it alike, so the ratio stays the index's own.
+    fn write_units(&self) -> f64 {
+        self.write.as_secs_f64() / self.reference.as_secs_f64()
+    }
+}
+
+fn run(n: usize) -> Run {
     let dir = temp_dir();
     let index = service(dir.path());
     let input = snapshot(workload(n));
-    let started = Instant::now();
+    let before = reference_write();
+    let started = ThreadTime::now();
     index.record_snapshot(&input).unwrap();
     let write = started.elapsed();
-    let started = Instant::now();
+    let reference = (before + reference_write()) / 2;
+    let started = ThreadTime::now();
     reads(&index);
     let read = started.elapsed();
 
@@ -140,7 +176,7 @@ fn run(n: usize) -> (Duration, Duration, Duration) {
     for stat in more["folderStats"].as_array_mut().unwrap() {
         stat["strategy"] = json!("recent");
     }
-    let started = Instant::now();
+    let started = ThreadTime::now();
     index.record_snapshot(&snapshot(more)).unwrap();
     let incremental = started.elapsed();
     assert_eq!(
@@ -148,7 +184,12 @@ fn run(n: usize) -> (Duration, Duration, Duration) {
         (n + 40) as u64
     );
     index.close();
-    (write, read, incremental)
+    Run {
+        write,
+        read,
+        incremental,
+        reference,
+    }
 }
 
 fn sizes() -> Vec<usize> {
@@ -163,25 +204,31 @@ fn sizes() -> Vec<usize> {
 #[test]
 fn the_index_workload_scales_linearly_with_the_message_count() {
     let sizes = sizes();
-    // The best of two runs: a busy machine only ever adds time.
-    let timings: Vec<(usize, (Duration, Duration, Duration))> = sizes
-        .iter()
-        .map(|&n| {
-            let (a, b) = (run(n), run(n));
-            (n, (a.0.min(b.0), a.1.min(b.1), a.2.min(b.2)))
-        })
-        .collect();
-    for (n, (write, read, incremental)) in &timings {
+    // Each round runs every size, and each size keeps its best round: a burst of load then reaches all sizes alike.
+    let mut best: Vec<Option<Run>> = sizes.iter().map(|_| None).collect();
+    for _ in 0..2 {
+        for (n, best) in sizes.iter().zip(&mut best) {
+            let run = run(*n);
+            if best
+                .as_ref()
+                .is_none_or(|b| run.write_units() < b.write_units())
+            {
+                *best = Some(run);
+            }
+        }
+    }
+    let best: Vec<Run> = best.into_iter().flatten().collect();
+    for (n, run) in sizes.iter().zip(&best) {
         eprintln!(
-            "index workload n={n}: snapshot {:.2}s, reads {:.2}s, 40-message sync {:.3}s",
-            write.as_secs_f64(),
-            read.as_secs_f64(),
-            incremental.as_secs_f64()
+            "index workload n={n} (CPU time): snapshot {:.2}s ({:.1} reference writes), reads {:.2}s, 40-message sync {:.3}s",
+            run.write.as_secs_f64(),
+            run.write_units(),
+            run.read.as_secs_f64(),
+            run.incremental.as_secs_f64()
         );
     }
-    let (first, last) = (&timings[0], &timings[timings.len() - 1]);
-    let growth = last.0 as f64 / first.0 as f64;
-    let write = last.1.0.as_secs_f64() / first.1.0.as_secs_f64();
+    let growth = sizes[sizes.len() - 1] as f64 / sizes[0] as f64;
+    let write = best[best.len() - 1].write_units() / best[0].write_units();
     // Linear is `growth`x; the quadratic write was growth²x. Twice linear leaves room for noise.
     assert!(
         write < growth * 2.0,

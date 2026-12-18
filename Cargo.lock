@@ -2215,6 +2215,7 @@ dependencies = [
 name = "pmb-index"
 version = "1.4.0"
 dependencies = [
+ "cpu-time",
  "indexmap",
  "pmb-core",
  "regex",
