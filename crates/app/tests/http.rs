@@ -2176,3 +2176,141 @@ async fn the_mail_app_works_without_a_session() {
         assert!(result["structuredContent"].is_object(), "{name}: {result}");
     }
 }
+
+/// A 500 KB PDF over HTTP: a single-use link instead of an inline-limit error, served once to anyone holding it and
+/// to no other subject's bearer.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_large_attachment_comes_as_a_single_use_download_link() {
+    let key = TestKey::ec("k1");
+    let idp = Idp::start(&[&key]).await;
+    let mut pdf = b"%PDF-1.4\n".to_vec();
+    pdf.extend((0..500 * 1024).map(|i| (i % 251) as u8));
+    let encoded = STANDARD.encode(&pdf);
+    let lines: Vec<&str> = encoded
+        .as_bytes()
+        .chunks(76)
+        .map(|chunk| std::str::from_utf8(chunk).unwrap())
+        .collect();
+    let source = format!(
+        "From: Ann <ann@example.com>\r\nTo: owner@example.com\r\nSubject: Invoice\r\nDate: Tue, 24 Mar 2026 10:00:00 +0000\r\nMessage-ID: <invoice@example.com>\r\nMIME-Version: 1.0\r\nContent-Type: multipart/mixed; boundary=\"b0\"\r\n\r\n--b0\r\nContent-Type: text/plain\r\n\r\nAttached.\r\n--b0\r\nContent-Type: application/pdf; name=\"Factura 3.pdf\"\r\nContent-Transfer-Encoding: base64\r\nContent-Disposition: attachment; filename=\"Factura 3.pdf\"\r\n\r\n{}\r\n--b0--\r\n",
+        lines.join("\r\n")
+    );
+    let message = pmb_mail::testing::fake_bridge::message_from_source(
+        1,
+        source.as_bytes(),
+        Vec::new(),
+        chrono::Utc::now(),
+    );
+    let server = Server::start_with(Some(&idp), &[], vec![message]).await;
+    // A read-only token: a download is a read.
+    let alice = key.sign(&idp.claims("alice", "mail.read"));
+    let carol = key.sign(&idp.claims("carol", "mail.read"));
+    let session = open_session(&server, Some(&alice)).await;
+    let email_id = create_email_id("INBOX", 1, Some("1"));
+    let answer = call_raw(
+        &server,
+        &alice,
+        &session,
+        "get_attachment_content",
+        json!({ "emailId": email_id, "attachmentId": "Factura 3.pdf", "includeBase64": true }),
+    )
+    .await;
+    let (error, text) = tool_result(&answer);
+    assert!(!error, "{text}");
+    let body: Value = serde_json::from_str(&text).unwrap();
+    assert!(body.get("base64").is_none(), "{body}");
+    assert!(body.get("savedPath").is_none(), "{body}");
+    assert!(body["expiresAt"].is_string(), "{body}");
+    // Under the public URL's directory; the test reaches the server on its own address.
+    let link = body["downloadUrl"].as_str().unwrap();
+    let path = link.strip_prefix("http://localhost").unwrap();
+    assert!(path.starts_with("/files/"), "{link}");
+    let url = format!("{}{path}", server.origin());
+    let get = |bearer: Option<&str>| {
+        let mut request = http().get(&url);
+        if let Some(bearer) = bearer {
+            request = request.bearer_auth(bearer);
+        }
+        request.send()
+    };
+    // Another subject's bearer gets nothing and does not use the link up.
+    assert_eq!(get(Some(&carol)).await.unwrap().status(), 404);
+    let response = get(None).await.unwrap();
+    assert_eq!(response.status(), 200);
+    let header = |name: &str| response.headers()[name].to_str().unwrap().to_owned();
+    assert_eq!(header("content-type"), "application/pdf");
+    assert_eq!(
+        header("content-disposition"),
+        "attachment; filename=\"Factura 3.pdf\"; filename*=UTF-8''Factura%203.pdf"
+    );
+    assert_eq!(header("x-content-type-options"), "nosniff");
+    assert_eq!(header("content-length"), pdf.len().to_string());
+    assert_eq!(header("cache-control"), "no-store");
+    assert_eq!(response.bytes().await.unwrap().as_ref(), pdf.as_slice());
+    // Single use, for the issuer too.
+    assert_eq!(get(None).await.unwrap().status(), 404);
+    assert_eq!(get(Some(&alice)).await.unwrap().status(), 404);
+    // No listing, no guessing, nothing else under the prefix.
+    for path in [
+        "/files/",
+        "/files/..%2Fmcp",
+        &format!("/files/{}", "0".repeat(64)),
+    ] {
+        let response = http()
+            .get(format!("{}{path}", server.origin()))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(response.status(), 404, "{path}");
+    }
+    // The file itself, for the model: an embedded resource in the MCP result, whatever the inline limit.
+    let as_file = call_raw(
+        &server,
+        &alice,
+        &session,
+        "get_attachment_content",
+        json!({ "emailId": email_id, "attachmentId": "Factura 3.pdf", "asFile": true }),
+    )
+    .await;
+    let content = as_file.message.as_ref().unwrap()["result"]["content"].clone();
+    let block = content
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|block| block["type"] == "resource")
+        .unwrap_or_else(|| panic!("{content}"))
+        .clone();
+    assert_eq!(block["resource"]["mimeType"], "application/pdf");
+    assert_eq!(
+        STANDARD
+            .decode(block["resource"]["blob"].as_str().unwrap())
+            .unwrap(),
+        pdf
+    );
+    // An export is a file on the server's disk: it comes as a link too.
+    let exported = call_raw(
+        &server,
+        &alice,
+        &session,
+        "export_email",
+        json!({ "emailId": email_id }),
+    )
+    .await;
+    let (error, text) = tool_result(&exported);
+    assert!(!error, "{text}");
+    let body: Value = serde_json::from_str(&text).unwrap();
+    let path = body["downloadUrl"]
+        .as_str()
+        .unwrap()
+        .strip_prefix("http://localhost")
+        .unwrap()
+        .to_owned();
+    let response = http()
+        .get(format!("{}{path}", server.origin()))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), 200);
+    assert_eq!(response.headers()["content-type"], "message/rfc822");
+    assert!(response.text().await.unwrap().contains("Subject: Invoice"));
+}

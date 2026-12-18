@@ -50,6 +50,24 @@ pub struct ProtonMailConfig {
     pub accounts: Vec<AccountConfig>,
 }
 
+impl ProtonMailConfig {
+    /// Where saves and exports may write: PROTONMAIL_ALLOW_FILE_DOWNLOAD_DIR, else `<data dir>/attachments` (the one
+    /// folder of the data directory that is not server state).
+    pub fn download_dir(&self) -> std::path::PathBuf {
+        match self
+            .runtime
+            .allow_file_download_dir
+            .as_deref()
+            .map(str::trim)
+            .filter(|dir| !dir.is_empty())
+        {
+            Some(dir) => dir.into(),
+            None => std::path::Path::new(&self.data_dir)
+                .join(crate::server_state_paths::ATTACHMENTS_FOLDER),
+        }
+    }
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct EmailAddress {
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -994,8 +1012,13 @@ pub struct ProtonRuntimeConfig {
     pub confirm_destructive: bool,
     pub allow_empty_folder: bool,
     pub restrict_outbound_to_self: bool,
+    /// PROTONMAIL_DOWNLOAD_DIR (alias PROTONMAIL_ALLOW_FILE_DOWNLOAD_DIR): where saves, exports and local download
+    /// links write. Unset: `<data dir>/attachments`, see [`ProtonMailConfig::download_dir`].
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub allow_file_download_dir: Option<String>,
+    /// PROTONMAIL_DOWNLOAD_STORE: where a download link's file lives.
+    #[serde(default)]
+    pub download_store: DownloadStoreConfig,
     /// In KB despite the historical name (PROTONMAIL_MAX_INLINE_KB).
     pub max_inline_bytes: u64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1173,6 +1196,47 @@ pub struct AuditEntry {
 
 fn default_true() -> bool {
     true
+}
+
+/// Where download links keep their files (ADR-028).
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "lowercase")]
+pub enum DownloadStoreConfig {
+    /// The download directory: served by `mcp --http` under `/files/<token>`, else named by its path.
+    #[default]
+    Local,
+    /// An S3-compatible bucket: the file is uploaded and the link is a presigned GET URL.
+    S3(S3StoreConfig),
+}
+
+/// PROTONMAIL_S3_*. The secret is never serialized nor printed.
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct S3StoreConfig {
+    pub endpoint: String,
+    pub bucket: String,
+    pub region: String,
+    /// Prepended to every key, e.g. `mail/`.
+    pub prefix: String,
+    pub access_key_id: String,
+    #[serde(default, skip_serializing)]
+    pub secret_access_key: String,
+    /// `https://host/bucket/key` instead of `https://bucket.host/key` (MinIO, Garage and most self-hosted stores).
+    pub path_style: bool,
+}
+
+impl std::fmt::Debug for S3StoreConfig {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("S3StoreConfig")
+            .field("endpoint", &self.endpoint)
+            .field("bucket", &self.bucket)
+            .field("region", &self.region)
+            .field("prefix", &self.prefix)
+            .field("access_key_id", &self.access_key_id)
+            .field("secret_access_key", &"[redacted]")
+            .field("path_style", &self.path_style)
+            .finish()
+    }
 }
 
 /// `proton-mail-mcp mcp --http` (ADR-016): where it listens and how bearer tokens are checked.

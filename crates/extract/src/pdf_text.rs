@@ -24,6 +24,9 @@ pub struct PdfTextOptions {
     pub timeout: Option<Duration>,
     /// For OCR: up to this many pages without text hand back their largest image as a PNG. 0: none.
     pub ocr_pages: usize,
+    /// The first page to read, 0-based: `max_pages` pages are read from here.
+    #[serde(default)]
+    pub first_page: usize,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -38,8 +41,11 @@ pub struct PageImage {
 pub struct PdfTextResult {
     pub text: String,
     pub total_pages: usize,
+    /// The first page read, 0-based (`PdfTextOptions::first_page`).
+    #[serde(default)]
+    pub first_page: usize,
     pub extracted_pages: usize,
-    /// Pages past `max_pages` that were not read. 0 when the whole document was read.
+    /// Pages this call did not read (before `first_page` or past `max_pages`). 0 when the whole document was read.
     pub omitted_pages: usize,
     pub truncated: bool,
     /// Only with `ocr_pages`: the text of each read page, and the images of pages that had none.
@@ -55,6 +61,8 @@ pub enum PdfTextErrorReason {
     NoTextLayer,
     Timeout,
     Busy,
+    /// `first_page` is past the last page.
+    OutOfRange,
 }
 
 /// A PDF that cannot be read as text, with a message meant for the user.
@@ -106,22 +114,39 @@ impl PdfTextError {
 
 /// The page-by-page text with its markers, and a note when pages past `max_pages` were left out.
 pub fn format_pdf_pages(page_texts: &[String], total_pages: usize, max_pages: usize) -> String {
+    format_pdf_page_range(page_texts, 0, total_pages, max_pages)
+}
+
+/// The text of the pages from `first_page` (0-based) with their markers, and a note naming the pages this call did
+/// not return and where to continue: text is never cut off without saying so.
+pub fn format_pdf_page_range(
+    page_texts: &[String],
+    first_page: usize,
+    total_pages: usize,
+    max_pages: usize,
+) -> String {
     let mut pages: Vec<String> = page_texts
         .iter()
         .enumerate()
         .map(|(index, text)| {
             format!(
                 "--- Page {} of {total_pages} ---\n{}",
-                index + 1,
+                first_page + index + 1,
                 text.trim()
             )
         })
         .collect();
+    let last = first_page + page_texts.len();
     let omitted = total_pages.saturating_sub(page_texts.len());
     if omitted > 0 {
+        let continuation = if last < total_pages {
+            format!(" Continue with fromPage={}.", last + 1)
+        } else {
+            String::new()
+        };
         pages.push(format!(
-            "--- Truncated: read {} of {total_pages} pages; {omitted} page{} not included (limit PROTONMAIL_PDF_MAX_PAGES={max_pages}) ---",
-            page_texts.len(),
+            "--- Truncated: read pages {}-{last} of {total_pages}; {omitted} page{} not included (limit PROTONMAIL_PDF_MAX_PAGES={max_pages} per call).{continuation} ---",
+            first_page + 1,
             if omitted == 1 { "" } else { "s" }
         ));
     }
@@ -231,11 +256,22 @@ pub fn extract_pdf_text_direct(
         return Err(PdfTextError::encrypted());
     }
     let total_pages = doc.page_count().map_err(to_pdf_text_error)?;
-    let extracted_pages = total_pages.min(max_pages);
+    let first_page = options.first_page;
+    if first_page > 0 && first_page >= total_pages {
+        return Err(PdfTextError::new(
+            PdfTextErrorReason::OutOfRange,
+            format!(
+                "The PDF has {total_pages} page{}; page {} is past the end.",
+                if total_pages == 1 { "" } else { "s" },
+                first_page + 1
+            ),
+        ));
+    }
+    let extracted_pages = total_pages.saturating_sub(first_page).min(max_pages);
     let mut page_texts = Vec::with_capacity(extracted_pages);
     let mut page_images = Vec::new();
     let mut any_text = false;
-    for index in 0..extracted_pages {
+    for index in first_page..first_page + extracted_pages {
         if started.elapsed() > timeout {
             return Err(PdfTextError::timeout(timeout));
         }
@@ -253,16 +289,24 @@ pub fn extract_pdf_text_direct(
         page_texts.push(text);
     }
     if !any_text && page_images.is_empty() {
-        return Err(PdfTextError::new(
-            PdfTextErrorReason::NoTextLayer,
-            "The PDF has no text layer (it is probably a scan or contains only images), so there is no text to extract.",
-        ));
+        let message = if extracted_pages == total_pages {
+            "The PDF has no text layer (it is probably a scan or contains only images), so there is no text to extract."
+                .to_owned()
+        } else {
+            format!(
+                "Pages {}-{} of the PDF have no text layer (scans or images only), so there is no text to extract from them.",
+                first_page + 1,
+                first_page + extracted_pages
+            )
+        };
+        return Err(PdfTextError::new(PdfTextErrorReason::NoTextLayer, message));
     }
     let omitted_pages = total_pages - extracted_pages;
     let ocr = options.ocr_pages > 0;
     Ok(PdfTextResult {
-        text: format_pdf_pages(&page_texts, total_pages, max_pages),
+        text: format_pdf_page_range(&page_texts, first_page, total_pages, max_pages),
         total_pages,
+        first_page,
         extracted_pages,
         omitted_pages,
         truncated: omitted_pages > 0,
@@ -371,8 +415,9 @@ mod tests {
             "--- Page 1 of 2 ---\none\n\n--- Page 2 of 2 ---\ntwo"
         );
         assert!(
-            format_pdf_pages(&pages, 3, 2)
-                .ends_with("1 page not included (limit PROTONMAIL_PDF_MAX_PAGES=2) ---")
+            format_pdf_pages(&pages, 3, 2).ends_with(
+                "--- Truncated: read pages 1-2 of 3; 1 page not included (limit PROTONMAIL_PDF_MAX_PAGES=2 per call). Continue with fromPage=3. ---"
+            )
         );
     }
 }

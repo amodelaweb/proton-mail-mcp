@@ -28,6 +28,9 @@ use pmb_core::untrusted::UntrustedSession;
 use pmb_tools::Dispatcher;
 use pmb_tools::context::ToolContext;
 use pmb_tools::delegation::Delegation;
+use pmb_tools::downloads::{
+    DOWNLOAD_LINK_TTL, DownloadIssuer, DownloadLinks, FILES_SEGMENT, content_disposition,
+};
 use rmcp::model::{
     CallToolResponse, CustomRequest, CustomResult, ErrorCode, ExtensionCapabilities, JsonObject,
     ReadResourceResult, Resource,
@@ -143,6 +146,8 @@ pub struct HttpServer {
     /// The grant each session was opened with. A later request on the session must come from the same subject with
     /// at least that mode, else the session does not exist for it.
     bindings: Mutex<HashMap<String, Grant>>,
+    /// The download links the sessions issued, served under `<public URL's directory>/files/<token>`.
+    downloads: Arc<DownloadLinks>,
 }
 
 impl HttpServer {
@@ -187,10 +192,15 @@ impl HttpServer {
         }
         let sessions = Arc::new(LocalSessionManager::default());
         let principals = Principals::default();
+        let downloads = Arc::new(DownloadLinks::new(
+            public.join(FILES_SEGMENT)?,
+            DOWNLOAD_LINK_TTL,
+        ));
         let service = StreamableHttpService::new(
             {
                 let scopes = config.oauth.as_ref().map(|oauth| oauth.scopes.clone());
-                move || session_server(&base, &principals, toolset, scopes.as_ref())
+                let downloads = Arc::clone(&downloads);
+                move || session_server(&base, &principals, toolset, scopes.as_ref(), &downloads)
             },
             Arc::clone(&sessions),
             StreamableHttpServerConfig::default()
@@ -210,6 +220,7 @@ impl HttpServer {
             service,
             sessions,
             bindings: Mutex::new(HashMap::new()),
+            downloads,
         })
     }
 
@@ -555,6 +566,10 @@ impl HttpServer {
                 };
             }
         }
+        if let Some(token) = path.strip_prefix(self.downloads.path_prefix()) {
+            let token = token.to_owned();
+            return self.download(&token, request).await;
+        }
         if path != self.endpoint {
             return text(StatusCode::NOT_FOUND, "Not found".into());
         }
@@ -630,6 +645,87 @@ impl HttpServer {
                 .remove(&session);
         }
         self.step_up_or(response, grant.as_ref(), posting).await
+    }
+
+    /// `GET <files>/<token>`: the one attachment or file the link was issued for, once. It needs no bearer (a browser
+    /// cannot send one); a bearer that is sent must be the issuing subject's. Every refusal is the same 404.
+    async fn download(&self, token: &str, request: Request<Incoming>) -> Response<Body> {
+        if request.method() != Method::GET {
+            return text(StatusCode::METHOD_NOT_ALLOWED, "Method not allowed".into());
+        }
+        if let Some(refused) = self.check_host_and_origin(request.headers()) {
+            return refused;
+        }
+        let not_found = || text(StatusCode::NOT_FOUND, "Not found".into());
+        let subject = match (&self.verifier, request.headers().get(header::AUTHORIZATION)) {
+            (Some(verifier), Some(value)) => {
+                match verifier.verify_header(value.to_str().ok()).await {
+                    Ok(grant) => Some(grant.subject),
+                    Err(_) => return not_found(),
+                }
+            }
+            _ => None,
+        };
+        let well_formed = token.len() == 64
+            && token
+                .bytes()
+                .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'));
+        let Some(download) = well_formed
+            .then(|| self.downloads.redeem(token, subject.as_deref()))
+            .flatten()
+        else {
+            return not_found();
+        };
+        let opened = match download.open().await {
+            Ok(opened) => opened,
+            Err(error) => {
+                logger().warn(
+                    "A download link could not be served",
+                    "HTTP",
+                    Some(json!({ "subject": download.subject, "error": error.to_string() })),
+                );
+                return not_found();
+            }
+        };
+        logger().info(
+            "Download link served",
+            "HTTP",
+            Some(json!({ "subject": download.subject, "bytes": opened.size })),
+        );
+        let header_value = |value: &str, fallback: &'static str| {
+            header::HeaderValue::from_str(value)
+                .unwrap_or_else(|_| header::HeaderValue::from_static(fallback))
+        };
+        let content_type = header_value(&opened.content_type, "application/octet-stream");
+        let disposition = header_value(&content_disposition(&opened.filename), "attachment");
+        let mut response = Response::new(
+            FileBody {
+                file: opened.file,
+                remaining: opened.size,
+            }
+            .boxed(),
+        );
+        let headers = response.headers_mut();
+        headers.insert(header::CONTENT_TYPE, content_type);
+        headers.insert(header::CONTENT_DISPOSITION, disposition);
+        // Never rendered as a page of this origin, never cached, and the link never leaks as a referrer.
+        headers.insert(
+            header::X_CONTENT_TYPE_OPTIONS,
+            header::HeaderValue::from_static("nosniff"),
+        );
+        headers.insert(
+            header::CONTENT_SECURITY_POLICY,
+            header::HeaderValue::from_static("sandbox; default-src 'none'"),
+        );
+        headers.insert(
+            header::CACHE_CONTROL,
+            header::HeaderValue::from_static("no-store"),
+        );
+        headers.insert(
+            header::REFERRER_POLICY,
+            header::HeaderValue::from_static("no-referrer"),
+        );
+        response
     }
 
     /// `response`, or a `403 insufficient_scope` when it answers a POST with the step-up error of [`SessionLayer`].
@@ -726,6 +822,7 @@ fn session_server(
     principals: &Principals,
     toolset: Toolset,
     scopes: Option<&OAuthScopes>,
+    downloads: &Arc<DownloadLinks>,
 ) -> std::io::Result<McpServer<SessionLayer>> {
     let Opening { grant, stateless } = OPENING
         .try_with(Clone::clone)
@@ -753,18 +850,27 @@ fn session_server(
         _ => None,
     };
     let accounts = Arc::clone(&base.accounts);
+    // Without OAuth (loopback testing) every request is the same principal.
+    let subject = grant.as_ref().map_or("", |grant| grant.subject.as_str());
+    let issuer = Some(DownloadIssuer {
+        links: Arc::clone(downloads),
+        subject: subject.to_owned(),
+    });
     let (context, approvals) = if stateless {
-        // Without OAuth (loopback testing) every request is the same principal.
-        let subject = grant.as_ref().map_or("", |grant| grant.subject.as_str());
         principals.context(
             subject,
             grant.as_ref().map(|grant| grant.mode),
-            |taint, untrusted, delegation| {
-                ToolContext::sharing(config, accounts, taint, untrusted, delegation)
+            |taint, untrusted, delegation| ToolContext {
+                links: issuer,
+                ..ToolContext::sharing(config, accounts, taint, untrusted, delegation)
             },
         )
     } else {
-        (Arc::new(ToolContext::new(config, accounts)), Arc::default())
+        let context = ToolContext {
+            links: issuer,
+            ..ToolContext::new(config, accounts)
+        };
+        (Arc::new(context), Arc::default())
     };
     Ok(McpServer::new(
         SessionLayer {
@@ -916,6 +1022,56 @@ fn find(haystack: &[u8], needle: &[u8]) -> Option<usize> {
     haystack
         .windows(needle.len())
         .position(|window| window == needle)
+}
+
+/// A file streamed in chunks of [`FILE_CHUNK`], `remaining` bytes long (its exact size, so the response has a
+/// Content-Length). A read error ends the body early, which the client sees as a short download.
+struct FileBody {
+    file: tokio::fs::File,
+    remaining: u64,
+}
+
+const FILE_CHUNK: usize = 64 * 1024;
+
+impl hyper::body::Body for FileBody {
+    type Data = Bytes;
+    type Error = Infallible;
+
+    fn poll_frame(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+    ) -> Poll<Option<Result<Frame<Bytes>, Infallible>>> {
+        if self.remaining == 0 {
+            return Poll::Ready(None);
+        }
+        let mut chunk = vec![0u8; FILE_CHUNK.min(self.remaining as usize)];
+        let mut buffer = tokio::io::ReadBuf::new(&mut chunk);
+        match tokio::io::AsyncRead::poll_read(Pin::new(&mut self.file), cx, &mut buffer) {
+            Poll::Pending => Poll::Pending,
+            Poll::Ready(Ok(())) if buffer.filled().is_empty() => {
+                self.remaining = 0;
+                Poll::Ready(None)
+            }
+            Poll::Ready(Ok(())) => {
+                let read = buffer.filled().len();
+                self.remaining -= read as u64;
+                chunk.truncate(read);
+                Poll::Ready(Some(Ok(Frame::data(Bytes::from(chunk)))))
+            }
+            Poll::Ready(Err(_)) => {
+                self.remaining = 0;
+                Poll::Ready(None)
+            }
+        }
+    }
+
+    fn is_end_stream(&self) -> bool {
+        self.remaining == 0
+    }
+
+    fn size_hint(&self) -> hyper::body::SizeHint {
+        hyper::body::SizeHint::with_exact(self.remaining)
+    }
 }
 
 /// A body that serves `prefix` before the rest.

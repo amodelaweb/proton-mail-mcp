@@ -6,15 +6,16 @@ use std::path::{Component, MAIN_SEPARATOR, Path, PathBuf};
 
 use base64::Engine;
 use pmb_core::args::{optional_string, require_string};
-use pmb_core::helpers::{is_path_inside, normalize_boolean, sanitize_file_name};
+use pmb_core::helpers::{is_path_inside, normalize_boolean, optional_integer, sanitize_file_name};
 use pmb_core::server_state_paths::{ServerStateConfig, is_inside_server_state};
-use pmb_mail::simple_imap::SaveAttachmentsInput;
+use pmb_mail::simple_imap::{PageRange, SaveAttachmentsInput};
 use serde_json::{Value, json};
 
 use crate::context::ToolContext;
 use crate::dispatch::Call;
+use crate::downloads::Source;
 use crate::error::{ToolError, ToolResult};
-use crate::resources::attachment_source;
+use crate::resources::{attachment_source, build_attachment_resource_uri};
 use crate::results::create_text_result;
 
 pub async fn handle(ctx: &ToolContext, call: &Call) -> Option<ToolResult> {
@@ -196,19 +197,19 @@ async fn list_attachments(ctx: &ToolContext, call: &Call) -> ToolResult {
     ))
 }
 
+/// The largest attachment `asFile` returns as an embedded resource. Base64 makes it a third larger, so this stays
+/// under the 32 MB a Claude request may carry; larger files come as a link.
+pub const FILE_BLOCK_MAX_BYTES: usize = 24 * 1024 * 1024;
+
 async fn get_attachment_content(ctx: &ToolContext, call: &Call) -> ToolResult {
     let args = &call.args;
     let raw_email_id = require_string(args, "emailId")?;
     let (bundle, email_id) = ctx.resolve_account_for_email_id(&raw_email_id)?;
     let runtime = &ctx.config.runtime;
     if let Some(save_to) = optional_string(args, "saveTo") {
-        // A save writes to disk: it needs the download directory, and the inline-size limit (which bounds what is
-        // returned in the reply) does not apply. Checked before the attachment is fetched.
-        let Some(download_dir) = runtime.allow_file_download_dir.as_deref() else {
-            return Err(ToolError::invalid_params(
-                "PROTONMAIL_ALLOW_FILE_DOWNLOAD_DIR env var is not set.",
-            ));
-        };
+        // A save writes below the download directory; the inline-size limit (which bounds what is returned in the
+        // reply) does not apply.
+        let download_dir = bundle.config.download_dir();
         let attachment_id = require_string(args, "attachmentId")?;
         let saving = bundle
             .imap
@@ -225,64 +226,134 @@ async fn get_attachment_content(ctx: &ToolContext, call: &Call) -> ToolResult {
         };
         let state = ServerStateConfig::from(&ctx.config);
         let saved_path =
-            write_attachment_to_download_dir(download_dir, &target, &data, Some(&state))?;
+            write_attachment_to_download_dir(&text(&download_dir), &target, &data, Some(&state))?;
         let mut result = json!({ "saved": true, "path": saved_path, "bytes": data.len() });
-        if let Some(filename) = filename {
+        if let Some(filename) = &filename {
             result["filename"] = json!(filename);
         }
+        let offer = ctx
+            .accounts
+            .downloads
+            .offer(
+                ctx,
+                &bundle,
+                Source::SavedFile(Path::new(&saved_path)),
+                filename.as_deref(),
+                &content_type_of(&saving.attachment),
+                &call.name,
+            )
+            .await?;
+        offer.add_to(&mut result);
         return Ok(create_text_result(&result, false, &[]));
     }
     let attachment_id = require_string(args, "attachmentId")?;
     let as_image = normalize_boolean(args.get("asImage"), false)?;
+    let as_file = normalize_boolean(args.get("asFile"), false)?;
+    let wants_link = normalize_boolean(args.get("download"), false)?;
     let include_base64 = normalize_boolean(args.get("includeBase64"), false)? || as_image;
     let mut result = bundle
         .imap
-        .get_attachment_content(&email_id, &attachment_id, include_base64, false)
+        .get_attachment_content(&email_id, &attachment_id, true, false)
         .await?;
     result.email_id = ctx.prefixed_id_for(&bundle, &result.email_id);
-    if let Some(base64) = result.base64.as_deref().filter(|b| !b.is_empty()) {
-        let limit_kb = runtime.max_inline_bytes;
-        let decoded_size = (base64.len() as f64 * 0.75).floor();
-        if decoded_size > (limit_kb * 1024) as f64 {
-            return Err(ToolError::invalid_params(format!(
-                "Attachment is ~{}KB decoded. Inline limit is {limit_kb}KB. Set PROTONMAIL_ALLOW_FILE_DOWNLOAD_DIR and pass saveTo to write to disk instead, or increase the limit with PROTONMAIL_MAX_INLINE_KB.",
-                (decoded_size / 1024.0 + 0.5).floor()
-            )));
-        }
+    let bytes = base64::engine::general_purpose::STANDARD
+        .decode(result.base64.as_deref().unwrap_or(""))
+        .unwrap_or_default();
+    let base64 = result.base64.take().filter(|b| !b.is_empty());
+    let content_type = content_type_of(&result.attachment);
+    // The inline limit bounds only the base64 put in the reply text: a larger attachment comes as a link.
+    let limit_kb = runtime.max_inline_bytes;
+    let over_limit = bytes.len() as u64 > limit_kb * 1024;
+    let too_big_for_file = bytes.len() > FILE_BLOCK_MAX_BYTES;
+    if include_base64 && !over_limit {
+        result.base64 = base64.clone();
+    }
+    let mut value = serde_json::to_value(&result).unwrap_or(Value::Null);
+    if include_base64 && over_limit {
+        value["base64Omitted"] = json!(format!(
+            "{} KB is over the inline limit of {limit_kb} KB (PROTONMAIL_MAX_INLINE_KB): get the file from downloadUrl (or downloadPath), or pass asFile: true.",
+            bytes.len().div_ceil(1024)
+        ));
+    }
+    if as_file && too_big_for_file {
+        value["fileOmitted"] = json!(format!(
+            "{} MB is over the {} MB limit for a file block: get the file from downloadUrl (or downloadPath), or its text with get_attachment_text.",
+            bytes.len().div_ceil(1024 * 1024),
+            FILE_BLOCK_MAX_BYTES / (1024 * 1024)
+        ));
+    }
+    if over_limit || wants_link || (as_file && too_big_for_file) {
+        let offer = ctx
+            .accounts
+            .downloads
+            .offer(
+                ctx,
+                &bundle,
+                Source::Bytes(&bytes),
+                result.attachment.filename.as_deref(),
+                &content_type,
+                &call.name,
+            )
+            .await?;
+        offer.add_to(&mut value);
     }
     let sources = [attachment_source(&result.email_id, &result.attachment)];
-    let image_type = result
-        .attachment
-        .content_type
-        .as_deref()
-        .unwrap_or("")
-        .to_lowercase();
+    let image_type = content_type.to_lowercase();
     let is_picture = matches!(
         image_type.as_str(),
         "image/png" | "image/jpeg" | "image/gif" | "image/webp"
     );
+    let mut blocks = Vec::new();
     if as_image
         && is_picture
-        && let Some(base64) = result.base64.take().filter(|b| !b.is_empty())
+        && !over_limit
+        && let Some(base64) = &base64
     {
-        let mut metadata = serde_json::to_value(&result).unwrap_or(Value::Null);
-        metadata["returnedAs"] = json!("image");
-        let mut answer = create_text_result(&metadata, false, &sources);
-        if let Some(content) = answer["content"].as_array_mut() {
-            content.push(json!({ "type": "image", "data": base64, "mimeType": image_type }));
-        }
-        return Ok(answer);
+        value.as_object_mut().map(|map| map.remove("base64"));
+        value["returnedAs"] = json!("image");
+        blocks.push(json!({ "type": "image", "data": base64, "mimeType": image_type }));
     }
-    Ok(create_text_result(&result, false, &sources))
+    if as_file
+        && !too_big_for_file
+        && let Some(base64) = &base64
+    {
+        // MCP's embedded resource: a client that takes files hands it to the model as a document.
+        value["returnedAs"] = json!("file");
+        blocks.push(json!({ "type": "resource", "resource": {
+            "uri": build_attachment_resource_uri(&result.email_id, &attachment_id),
+            "mimeType": content_type,
+            "blob": base64,
+        } }));
+    }
+    let mut answer = create_text_result(&value, false, &sources);
+    if let Some(content) = answer["content"].as_array_mut() {
+        content.extend(blocks);
+    }
+    Ok(answer)
+}
+
+fn content_type_of(attachment: &pmb_core::types::EmailAttachmentSummary) -> String {
+    attachment
+        .content_type
+        .clone()
+        .filter(|c| !c.is_empty())
+        .unwrap_or_else(|| "application/octet-stream".into())
 }
 
 async fn get_attachment_text(ctx: &ToolContext, call: &Call) -> ToolResult {
     let raw_email_id = require_string(&call.args, "emailId")?;
     let (bundle, email_id) = ctx.resolve_account_for_email_id(&raw_email_id)?;
     let attachment_id = require_string(&call.args, "attachmentId")?;
+    let from = optional_integer(call.args.get("fromPage"), 1, 1_000_000)?.map_or(1, |n| n as usize);
+    let to = optional_integer(call.args.get("toPage"), 1, 1_000_000)?.map(|n| n as usize);
+    if to.is_some_and(|to| to < from) {
+        return Err(ToolError::invalid_params(
+            "toPage must not be before fromPage.",
+        ));
+    }
     let mut result = bundle
         .imap
-        .get_attachment_text(&email_id, &attachment_id)
+        .get_attachment_text_pages(&email_id, &attachment_id, PageRange { from, to })
         .await?;
     result.email_id = ctx.prefixed_id_for(&bundle, &result.email_id);
     let sources = [attachment_source(&result.email_id, &result.attachment)];
@@ -295,12 +366,7 @@ async fn save_attachment(ctx: &ToolContext, call: &Call) -> ToolResult {
     let (bundle, email_id) = ctx.resolve_account_for_email_id(&raw_email_id)?;
     let mut resolved_path = optional_string(args, "outputPath");
     if let Some(save_to) = optional_string(args, "saveTo") {
-        let Some(allow_dir) = ctx.config.runtime.allow_file_download_dir.as_deref() else {
-            return Err(ToolError::invalid_params(
-                "PROTONMAIL_ALLOW_FILE_DOWNLOAD_DIR must be set to use saveTo.",
-            ));
-        };
-        let abs_dir = resolve(Path::new(allow_dir));
+        let abs_dir = resolve(&bundle.config.download_dir());
         let abs_target = resolve_below(&abs_dir, &save_to);
         if !inside(&abs_dir, &abs_target) {
             return Err(ToolError::invalid_params(ESCAPES));
@@ -319,7 +385,22 @@ async fn save_attachment(ctx: &ToolContext, call: &Call) -> ToolResult {
         .await?;
     result.email_id = ctx.prefixed_id_for(&bundle, &result.email_id);
     let sources = [attachment_source(&result.email_id, &result.attachment)];
-    Ok(create_text_result(&result, false, &sources))
+    let mut value = serde_json::to_value(&result).unwrap_or(Value::Null);
+    if let Some(path) = &result.output_path {
+        ctx.accounts
+            .downloads
+            .offer(
+                ctx,
+                &bundle,
+                Source::SavedFile(Path::new(path)),
+                result.attachment.filename.as_deref(),
+                &content_type_of(&result.attachment),
+                &call.name,
+            )
+            .await?
+            .add_to(&mut value);
+    }
+    Ok(create_text_result(&value, false, &sources))
 }
 
 async fn save_attachments(ctx: &ToolContext, call: &Call) -> ToolResult {
@@ -340,5 +421,24 @@ async fn save_attachments(ctx: &ToolContext, call: &Call) -> ToolResult {
         .iter()
         .map(|entry| attachment_source(&result.email_id, &entry.attachment))
         .collect();
-    Ok(create_text_result(&result, false, &sources))
+    let mut value = serde_json::to_value(&result).unwrap_or(Value::Null);
+    for (index, entry) in result.saved.iter().enumerate() {
+        let Some(path) = &entry.output_path else {
+            continue;
+        };
+        let offer = ctx
+            .accounts
+            .downloads
+            .offer(
+                ctx,
+                &bundle,
+                Source::SavedFile(Path::new(path)),
+                entry.attachment.filename.as_deref(),
+                &content_type_of(&entry.attachment),
+                &call.name,
+            )
+            .await?;
+        offer.add_to(&mut value["saved"][index]);
+    }
+    Ok(create_text_result(&value, false, &sources))
 }

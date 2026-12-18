@@ -734,7 +734,7 @@ async fn export_import_and_unsubscribe_info_keep_the_account_prefix() {
         .await;
     assert_eq!(
         refused.text,
-        "outputPath requires PROTONMAIL_ALLOW_FILE_DOWNLOAD_DIR to be configured."
+        "outputPath path escapes the allowed directory."
     );
     let bad = rig
         .call("export_email", json!({ "emailId": id, "format": "docx" }))

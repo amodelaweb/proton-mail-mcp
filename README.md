@@ -270,8 +270,17 @@ PROTONMAIL_TLS_CA_FILE=''             # Bridge's exported certificate, verified 
 PROTONMAIL_TLS_INSECURE_HOSTS=''      # hosts whose certificate is not verified
 
 # Attachments and export
-PROTONMAIL_ALLOW_FILE_DOWNLOAD_DIR='' # where save_attachment(s) and export_email may write; unset = off
-PROTONMAIL_MAX_INLINE_KB='40'
+PROTONMAIL_DOWNLOAD_DIR=''            # where saves, exports and local download files go; unset = <data dir>/attachments (0700)
+                                      # (PROTONMAIL_ALLOW_FILE_DOWNLOAD_DIR still works as an alias)
+PROTONMAIL_MAX_INLINE_KB='40'         # base64 put in a reply text; a larger attachment comes as a download link
+PROTONMAIL_DOWNLOAD_STORE='local'     # local: files in the download dir, served by `mcp --http` as /files/<token>
+                                      #   (a stdio server returns the file's path); s3: uploaded, presigned GET URL
+PROTONMAIL_S3_ENDPOINT=''             # s3 only: https://s3.eu-west-1.amazonaws.com, http://127.0.0.1:9000 (MinIO), ...
+PROTONMAIL_S3_BUCKET=''               PROTONMAIL_S3_REGION='us-east-1'
+PROTONMAIL_S3_PREFIX=''               # keys are <prefix>download-links/...
+PROTONMAIL_S3_ACCESS_KEY_ID=''
+PROTONMAIL_S3_SECRET_ACCESS_KEY=''    # or _FILE / _COMMAND, like the Bridge password
+PROTONMAIL_S3_PATH_STYLE='false'      # true for MinIO, Garage and endpoints on an IP address
 PROTONMAIL_PDF_MAX_MB='10'            PROTONMAIL_PDF_MAX_PAGES='50'
 PROTONMAIL_OCR='true'                 # built-in OCR for images and scanned PDFs
 PROTONMAIL_OCR_COMMAND=''             # use an external OCR program instead ('<command> <image> stdout', like tesseract)

@@ -87,7 +87,48 @@ fn a_pdf_longer_than_the_limit_is_cut_with_a_note() {
     );
     assert!(result.text.contains("Page text 3"));
     assert!(!result.text.contains("Page text 4"));
-    assert!(result.text.ends_with("--- Truncated: read 3 of 7 pages; 4 pages not included (limit PROTONMAIL_PDF_MAX_PAGES=3) ---"));
+    assert!(result.text.ends_with("--- Truncated: read pages 1-3 of 7; 4 pages not included (limit PROTONMAIL_PDF_MAX_PAGES=3 per call). Continue with fromPage=4. ---"));
+}
+
+#[test]
+fn a_long_pdf_is_read_in_ranges() {
+    let texts: Vec<String> = (1..=7).map(|i| format!("Page text {i}")).collect();
+    let pages: Vec<Option<&str>> = texts.iter().map(|t| Some(t.as_str())).collect();
+    let pdf = build_pdf(&pages, false);
+    let range = |first_page, max_pages| {
+        direct(
+            &pdf,
+            PdfTextOptions {
+                max_pages: Some(max_pages),
+                first_page,
+                ..Default::default()
+            },
+        )
+    };
+    let middle = range(3, 3).expect("reads");
+    assert_eq!(
+        (
+            middle.total_pages,
+            middle.first_page,
+            middle.extracted_pages,
+            middle.omitted_pages
+        ),
+        (7, 3, 3, 4)
+    );
+    assert!(
+        middle.text.starts_with("--- Page 4 of 7 ---\nPage text 4"),
+        "{}",
+        middle.text
+    );
+    assert!(middle.text.contains("Page text 6") && !middle.text.contains("Page text 7"));
+    assert!(middle.text.ends_with("read pages 4-6 of 7; 4 pages not included (limit PROTONMAIL_PDF_MAX_PAGES=3 per call). Continue with fromPage=7. ---"), "{}", middle.text);
+    let end = range(6, 3).expect("reads");
+    assert_eq!(end.extracted_pages, 1);
+    assert!(end.text.contains("--- Page 7 of 7 ---\nPage text 7"));
+    assert!(!end.text.contains("Continue with"), "{}", end.text);
+    let past = range(7, 3).expect_err("past the end");
+    assert_eq!(past.reason, Reason::OutOfRange);
+    assert_eq!(past.message, "The PDF has 7 pages; page 8 is past the end.");
 }
 
 #[test]
