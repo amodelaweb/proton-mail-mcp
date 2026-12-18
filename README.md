@@ -1,5 +1,11 @@
 # Proton Mail MCP
 
+[![CI](https://github.com/amodelaweb/proton-mail-mcp/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/amodelaweb/proton-mail-mcp/actions/workflows/ci.yml)
+[![Nightly](https://github.com/amodelaweb/proton-mail-mcp/actions/workflows/nightly.yml/badge.svg?branch=main)](https://github.com/amodelaweb/proton-mail-mcp/actions/workflows/nightly.yml)
+[![Release](https://github.com/amodelaweb/proton-mail-mcp/actions/workflows/release.yml/badge.svg?branch=main)](https://github.com/amodelaweb/proton-mail-mcp/actions/workflows/release.yml)
+[![Latest release](https://img.shields.io/github/v/release/amodelaweb/proton-mail-mcp)](https://github.com/amodelaweb/proton-mail-mcp/releases/latest)
+[![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
+
 Your Proton Mail, inside Claude. ✉️
 
 Ask Claude what came in overnight, which threads still wait on you, or what that PDF invoice says. Have it file the newsletters and draft the reply you keep putting off. You choose how far it goes, from read-only up to the whole mailbox.
