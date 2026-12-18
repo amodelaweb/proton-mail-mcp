@@ -23,6 +23,9 @@ pub struct FakeSmtpOptions {
     pub plain_auth: bool,
     /// Answers every AUTH with 535 (a wrong Bridge password). Not in the reference helper.
     pub reject_auth: bool,
+    /// Holds the reply to a message's DATA this long after storing the message: a send that went through but was
+    /// answered late. Not in the reference helper.
+    pub data_reply_delay_ms: u64,
 }
 
 impl Default for FakeSmtpOptions {
@@ -34,6 +37,7 @@ impl Default for FakeSmtpOptions {
             start_tls_credentials: None,
             plain_auth: false,
             reject_auth: false,
+            data_reply_delay_ms: 0,
         }
     }
 }
@@ -245,6 +249,12 @@ async fn serve(
                     .push(std::mem::take(&mut session));
                 session.auth = auth;
                 mode = Mode::Command;
+                if options.data_reply_delay_ms > 0 {
+                    tokio::time::sleep(std::time::Duration::from_millis(
+                        options.data_reply_delay_ms,
+                    ))
+                    .await;
+                }
                 say(&mut out, "250 2.0.0 Ok: queued as FAKE123");
                 continue;
             }

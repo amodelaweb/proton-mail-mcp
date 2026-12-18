@@ -193,6 +193,8 @@ pub struct SmtpService {
     note: RwLock<Option<NoteProvider>>,
     /// Variables read instead of the process environment (tests).
     env: Option<HashMap<String, String>>,
+    /// SOCKET_TIMEOUT in ms; a test shortens it to see a reply that comes too late.
+    socket_timeout_ms: std::sync::atomic::AtomicU64,
 }
 
 struct Env<'a>(&'a Option<HashMap<String, String>>);
@@ -224,6 +226,9 @@ impl SmtpService {
             tls: Mutex::new(tls),
             note: RwLock::new(None),
             env: None,
+            socket_timeout_ms: std::sync::atomic::AtomicU64::new(
+                u64::try_from(SOCKET_TIMEOUT.as_millis()).unwrap_or(u64::MAX),
+            ),
         }
     }
 
@@ -233,6 +238,15 @@ impl SmtpService {
             env: Some(env),
             ..Self::new(config)
         }
+    }
+
+    /// Testing: how long a command's reply may take (SOCKET_TIMEOUT).
+    #[cfg(feature = "testing")]
+    pub fn set_socket_timeout(&self, timeout: Duration) {
+        self.socket_timeout_ms.store(
+            u64::try_from(timeout.as_millis()).unwrap_or(u64::MAX),
+            std::sync::atomic::Ordering::SeqCst,
+        );
     }
 
     pub fn set_outgoing_note_provider(&self, provider: Option<NoteProvider>) {
@@ -367,7 +381,10 @@ impl SmtpService {
             smtp.username.clone(),
             smtp.password.clone(),
         ))
-        .timeout(SOCKET_TIMEOUT);
+        .timeout(Duration::from_millis(
+            self.socket_timeout_ms
+                .load(std::sync::atomic::Ordering::SeqCst),
+        ));
         match tokio::time::timeout(CONNECTION_TIMEOUT, builder.connect()).await {
             Ok(result) => result.map_err(|error| self.map_error(error, Phase::Connect)),
             Err(_) => Err(smtp_error("Connection timeout", "ETIMEDOUT")),
@@ -537,7 +554,7 @@ impl SmtpService {
             .as_deref()
             .filter(|id| !id.is_empty())
             .map(sanitize_header)
-            .unwrap_or_else(|| format!("<{}@protonmail.local>", uuid::Uuid::new_v4()));
+            .unwrap_or_else(new_message_id);
 
         let env = Env(&self.env);
         let unsafe_html_allowed = parse_boolean_env(&env, "PROTONMAIL_ALLOW_UNSAFE_HTML", false)
@@ -678,6 +695,12 @@ fn reply_text(code: u16, esc: [u8; 3], message: &str) -> String {
     } else {
         format!("{code} {}.{}.{} {message}", esc[0], esc[1], esc[2])
     }
+}
+
+/// A Message-ID for a message about to be sent. A caller makes it before the send (`SendEmailInput::message_id`), so
+/// a send whose outcome is unknown can still be looked for in Sent.
+pub fn new_message_id() -> String {
+    format!("<{}@protonmail.local>", uuid::Uuid::new_v4())
 }
 
 /// Whether a failed send may still have been delivered. A rejection from the server (a response code), or a failure

@@ -34,6 +34,8 @@ struct StubSmtp {
     sent: Mutex<Vec<SendEmailInput>>,
     calls: AtomicUsize,
     fail: bool,
+    /// Fails the way a dropped connection or a timeout does: the message may have been delivered.
+    fail_unknown: bool,
     delay_ms: u64,
     barrier: Option<Arc<Semaphore>>,
     after_send: Option<Hook>,
@@ -62,6 +64,14 @@ impl Mailer for StubSmtp {
         }
         if self.fail {
             return Err(MailError::failed("SMTP send failed"));
+        }
+        if self.fail_unknown {
+            self.sent.lock().unwrap().push(input.clone());
+            return Err(MailError {
+                code: Some("ETIMEDOUT".into()),
+                command: Some("DATA".into()),
+                ..MailError::failed("Connection timeout")
+            });
         }
         self.sent.lock().unwrap().push(input.clone());
         if let Some(hook) = &self.after_send {
@@ -692,6 +702,95 @@ async fn a_send_that_fails_outright_not_a_timeout_still_returns_its_draft_to_dra
     assert_eq!(
         store.get_draft(&draft.id).unwrap().status,
         DraftStatus::Draft
+    );
+}
+
+/// A Sent check answering `found`, recording the Message-IDs it was asked about.
+fn sent_check(
+    found: bool,
+) -> (
+    pmb_services::delivery_queue::SentCheck,
+    Arc<Mutex<Vec<String>>>,
+) {
+    let asked = Arc::new(Mutex::new(Vec::new()));
+    let seen = Arc::clone(&asked);
+    let check: pmb_services::delivery_queue::SentCheck = Arc::new(move |message_id: String| {
+        seen.lock().unwrap().push(message_id);
+        Box::pin(async move { found })
+    });
+    (check, asked)
+}
+
+#[tokio::test]
+async fn a_timed_out_scheduled_send_found_in_sent_is_recorded_sent_with_its_draft() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Arc::new(DraftStoreService::new(&config(dir.path())));
+    let draft = draft(&store, "x@example.com", "S");
+    let smtp = Arc::new(StubSmtp {
+        delay_ms: 250,
+        ..StubSmtp::default()
+    });
+    let queue = DeliveryQueueService::with_send_timeout(&config(dir.path()), Arc::clone(&smtp), 40);
+    queue.set_draft_store(store.clone());
+    let (check, asked) = sent_check(true);
+    queue.set_sent_check(check);
+    let queued = queue
+        .enqueue(
+            draft_payload(&draft),
+            &in_ms(-1_000),
+            ScheduledSend,
+            Some(&draft.id),
+            None,
+        )
+        .await
+        .unwrap();
+    assert_eq!(queue.check_due().await.unwrap().sent, 1);
+    let record = queue.get(&queued.id).await.unwrap();
+    assert_eq!(record.status, DeliveryQueueStatus::Sent);
+    assert_eq!(
+        store.get_draft(&draft.id).unwrap().status,
+        DraftStatus::Sent
+    );
+    tokio::time::sleep(Duration::from_millis(400)).await;
+    // The Message-ID looked for is the one the send carried: made before SMTP.
+    let sent_with = smtp.sent.lock().unwrap()[0].message_id.clone().unwrap();
+    assert_eq!(*asked.lock().unwrap(), [sent_with]);
+}
+
+#[tokio::test]
+async fn a_send_dropped_after_its_data_and_not_in_sent_keeps_its_draft_locked() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Arc::new(DraftStoreService::new(&config(dir.path())));
+    let draft = draft(&store, "x@example.com", "S");
+    let (queue, smtp) = queue(
+        dir.path(),
+        StubSmtp {
+            fail_unknown: true,
+            ..StubSmtp::default()
+        },
+    );
+    queue.set_draft_store(store.clone());
+    let (check, asked) = sent_check(false);
+    queue.set_sent_check(check);
+    let queued = queue
+        .enqueue(
+            draft_payload(&draft),
+            &in_ms(-1_000),
+            ScheduledSend,
+            Some(&draft.id),
+            None,
+        )
+        .await
+        .unwrap();
+    assert_eq!(queue.check_due().await.unwrap().failed, 1);
+    let reason = queue.get(&queued.id).await.unwrap().failure_reason.unwrap();
+    assert!(reason.contains("outcome is unknown"), "{reason}");
+    assert_eq!(asked.lock().unwrap().len(), 1);
+    assert_eq!(smtp.sent(), 1);
+    assert_eq!(
+        store.get_draft(&draft.id).unwrap().status,
+        DraftStatus::Sending,
+        "may have gone out: never sendable again"
     );
 }
 

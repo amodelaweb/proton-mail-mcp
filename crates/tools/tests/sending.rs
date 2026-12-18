@@ -210,3 +210,67 @@ async fn a_reply_or_forward_whose_original_cannot_be_read_says_nothing_was_sent_
         assert!(rig.sent(0).is_empty(), "{tool}");
     }
 }
+
+// An SMTP timeout used to come back as an error although the message may have gone out, and the agent sent it again.
+// The send is now looked for in Sent by the Message-ID it was given before SMTP.
+
+async fn send_with(spec: Spec, socket_timeout_ms: u64, body: &str) -> (SendRig, rig::Answer) {
+    let rig = SendRig::build(vec![spec], runtime()).await;
+    rig.dispatcher
+        .context()
+        .accounts
+        .primary()
+        .smtp
+        .set_socket_timeout(std::time::Duration::from_millis(socket_timeout_ms));
+    let answer = rig
+        .call(
+            "send_email",
+            json!({ "to": "bob@example.com", "subject": "Hi", "body": body, "confirmed": true }),
+        )
+        .await;
+    (rig, answer)
+}
+
+#[tokio::test]
+async fn a_send_the_server_answers_too_late_is_found_in_sent_and_reported_sent() {
+    let mut spec = Spec::new("owner@example.com", mailbox(Vec::new()));
+    spec.smtp.data_reply_delay_ms = 3_000;
+    let (rig, answer) = send_with(spec, 500, "Hello Bob").await;
+    assert!(!answer.error, "{}", answer.text);
+    assert_eq!(
+        answer.json["sentCopy"], "[sent-copy:verified]",
+        "{}",
+        answer.text
+    );
+    assert_eq!(answer.json["accepted"], json!(["bob@example.com"]));
+    let sent = rig.sent(0);
+    assert_eq!(sent.len(), 1, "sent once, never again");
+    assert!(data_text(&sent[0]).contains(answer.json["messageId"].as_str().unwrap()));
+}
+
+#[tokio::test]
+async fn a_send_dropped_during_its_data_and_not_in_sent_is_unconfirmed_not_failed() {
+    let mut spec = Spec::new("owner@example.com", mailbox(Vec::new()));
+    // Big enough that the cut lands in the middle of DATA.
+    spec.cut_after = Some(200_000);
+    let (rig, answer) = send_with(spec, 120_000, &"x".repeat(600_000)).await;
+    assert!(!answer.error, "{}", answer.text);
+    assert_eq!(answer.json["sent"], "unconfirmed", "{}", answer.text);
+    assert!(
+        answer.text.contains("check Sent for Message-ID"),
+        "{}",
+        answer.text
+    );
+    assert!(rig.sent(0).is_empty());
+}
+
+#[tokio::test]
+async fn a_send_refused_before_its_data_is_a_plain_error() {
+    let mut spec = Spec::new("owner@example.com", mailbox(Vec::new()));
+    spec.smtp.reject_rcpt = vec!["bob@example.com".into()];
+    let (rig, answer) = send_with(spec, 120_000, "Hello Bob").await;
+    assert!(answer.error, "{}", answer.text);
+    assert!(answer.text.contains("rejected"), "{}", answer.text);
+    assert!(!answer.text.contains("unconfirmed"), "{}", answer.text);
+    assert!(rig.sent(0).is_empty());
+}
