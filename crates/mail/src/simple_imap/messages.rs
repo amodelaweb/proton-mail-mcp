@@ -339,6 +339,33 @@ pub struct SentCopyResult {
 }
 
 /// A UID set on the wire, consecutive runs as ranges.
+/// What a MOVE that timed out turned out to have done to one message.
+#[derive(Debug)]
+pub(crate) enum TimedOutMove {
+    /// Gone from its folder and found in the target by Message-ID.
+    Moved { uid: u32, validity: Option<String> },
+    /// Still in its folder.
+    NotMoved,
+    /// Gone from its folder but not found in the target (or it has no Message-ID).
+    Unknown,
+}
+
+/// A timed-out MOVE the check found not done. Moving again is safe: it names the UID, so a MOVE that still completes
+/// later leaves nothing for the second one to move.
+fn not_moved_message(timed_out: &str, folder: &str) -> String {
+    format!("{timed_out}, and it was not moved: it is still in {folder}. Moving it again is safe.")
+}
+
+fn unknown_move_message<T>(timed_out: &str, checked: &Result<T>) -> String {
+    let why = match checked {
+        Err(error) => format!("checking failed ({})", error.message),
+        Ok(_) => "it left the source folder but was not found in the target".to_owned(),
+    };
+    format!(
+        "{timed_out}. The outcome is unknown: the server may have completed the move, and {why}, so check both folders before retrying."
+    )
+}
+
 pub(crate) fn uid_set(uids: &[u32]) -> String {
     let mut sorted = uids.to_vec();
     sorted.sort_unstable();
@@ -1760,36 +1787,56 @@ impl SimpleImapService {
     ) -> Result<MoveResult> {
         let id = parse_email_id(email_id)?;
         let expected = uid_validity.map(str::to_owned).or(id.uid_validity.clone());
-        let (target_uid, target_validity) = self
-            .with_timeout(
-                async {
-                    let mut mailbox = self.with_mailbox(&id.folder, false).await?;
-                    mailbox.assert_uid_validity(expected.as_deref())?;
-                    let moved = mailbox.move_messages(&id.uid.to_string(), target_folder).await?;
-                    let target_uid = moved.get(&id.uid).copied();
-                    // MOVE of a UID that matches nothing succeeds silently; with UIDPLUS the missing COPYUID entry
-                    // shows it. Without UIDPLUS there is no such signal.
-                    if target_uid.is_none() && mailbox.uidplus {
-                        return Err(MailError::failed(format!("Email not found for id {email_id}")));
+        let bound = self.move_bound(BULK_ITEM_TIMEOUT_MS);
+        let mut message_ids = HashMap::new();
+        let outcome = tokio::time::timeout(Duration::from_millis(bound), async {
+            let mut mailbox = self.with_mailbox(&id.folder, false).await?;
+            mailbox.assert_uid_validity(expected.as_deref())?;
+            let uid = id.uid.to_string();
+            message_ids = Self::message_ids(&mut mailbox, &uid).await;
+            let moved = mailbox.move_messages(&uid, target_folder).await?;
+            let target_uid = moved.get(&id.uid).copied();
+            // MOVE of a UID that matches nothing succeeds silently; with UIDPLUS the missing COPYUID entry
+            // shows it. Without UIDPLUS there is no such signal.
+            if target_uid.is_none() && mailbox.uidplus {
+                return Err(MailError::failed(format!(
+                    "Email not found for id {email_id}"
+                )));
+            }
+            // The new id carries the target's own UIDVALIDITY; best effort.
+            let validity = match target_uid {
+                Some(_) => mailbox
+                    .status(target_folder, "UIDVALIDITY")
+                    .await
+                    .ok()
+                    .and_then(|s| s.uid_validity)
+                    .map(|v| v.to_string()),
+                None => None,
+            };
+            Ok((target_uid, validity))
+        })
+        .await;
+        let (target_uid, target_validity) = match outcome {
+            Ok(result) => result?,
+            Err(_) => {
+                let timed_out =
+                    format!("Timed out after {bound}ms moving email {email_id} to {target_folder}");
+                let checked = self
+                    .check_timed_out_move(&id.folder, &[id.uid], &message_ids, target_folder)
+                    .await;
+                match checked.as_deref() {
+                    Ok([TimedOutMove::Moved { uid, validity }]) => (Some(*uid), validity.clone()),
+                    Ok([TimedOutMove::NotMoved]) => {
+                        return Err(MailError::failed(not_moved_message(&timed_out, &id.folder)));
                     }
-                    // The new id carries the target's own UIDVALIDITY; best effort.
-                    let validity = match target_uid {
-                        Some(_) => mailbox
-                            .status(target_folder, "UIDVALIDITY")
-                            .await
-                            .ok()
-                            .and_then(|s| s.uid_validity)
-                            .map(|v| v.to_string()),
-                        None => None,
-                    };
-                    Ok((target_uid, validity))
-                },
-                BULK_ITEM_TIMEOUT_MS,
-                &format!(
-                    "Timed out after {BULK_ITEM_TIMEOUT_MS}ms moving email {email_id} to {target_folder}. The outcome is unknown: the server may have completed the move, so check both folders before retrying."
-                ),
-            )
-            .await?;
+                    _ => {
+                        return Err(MailError::failed(unknown_move_message(
+                            &timed_out, &checked,
+                        )));
+                    }
+                }
+            }
+        };
         let cached = self.uncache_message(email_id);
         let target_email_id = target_uid
             .filter(|uid| *uid != 0)
@@ -1813,6 +1860,74 @@ impl SimpleImapService {
             target_uid,
             target_email_id,
         })
+    }
+
+    /// The Message-IDs of `set` in the open folder, read before a MOVE so a timed-out one can be found in its target.
+    /// Best effort: a message without one is only checked in its source.
+    async fn message_ids(mailbox: &mut Mailbox<'_>, set: &str) -> HashMap<u32, String> {
+        mailbox
+            .fetch(set, "(UID ENVELOPE)", true)
+            .await
+            .unwrap_or_default()
+            .into_iter()
+            .filter_map(|m| Some((m.uid, m.envelope?.message_id?)))
+            .collect()
+    }
+
+    /// What a MOVE of `uids` from `folder` to `target` that timed out did to each, in order. Read on a read
+    /// connection, which never waits behind the abandoned MOVE past READ_SETTLE_MS (ADR-025, ADR-027), within
+    /// MOVE_CHECK_MS. It never sends the MOVE again: a second one could move twice.
+    pub(crate) async fn check_timed_out_move(
+        &self,
+        folder: &str,
+        uids: &[u32],
+        message_ids: &HashMap<u32, String>,
+        target: &str,
+    ) -> Result<Vec<TimedOutMove>> {
+        let check = async {
+            let still = {
+                let mut mailbox = self.with_read_mailbox(folder).await?;
+                mailbox.search(&format!("UID {}", uid_set(uids))).await?
+            };
+            let mut found = HashMap::new();
+            let gone: Vec<(u32, &String)> = uids
+                .iter()
+                .filter(|uid| !still.contains(uid))
+                .filter_map(|uid| message_ids.get(uid).map(|m| (*uid, m)))
+                .collect();
+            let mut validity = None;
+            if !gone.is_empty() {
+                let mut mailbox = self.with_read_mailbox(target).await?;
+                validity = mailbox.uid_validity();
+                for (uid, message_id) in gone {
+                    // A copy already in the target has a lower UID: the moved one is the newest.
+                    let hits = mailbox
+                        .search(&header_search("Message-ID", message_id))
+                        .await?;
+                    if let Some(&target_uid) = hits.last() {
+                        found.insert(uid, target_uid);
+                    }
+                }
+            }
+            Ok(uids
+                .iter()
+                .map(|uid| match found.get(uid) {
+                    _ if still.contains(uid) => TimedOutMove::NotMoved,
+                    Some(&target_uid) => TimedOutMove::Moved {
+                        uid: target_uid,
+                        validity: validity.clone(),
+                    },
+                    None => TimedOutMove::Unknown,
+                })
+                .collect())
+        };
+        tokio::time::timeout(Duration::from_millis(MOVE_CHECK_MS), check)
+            .await
+            .unwrap_or_else(|_| {
+                Err(MailError::failed(format!(
+                    "the check took over {MOVE_CHECK_MS}ms"
+                )))
+            })
     }
 
     pub async fn archive_email(
@@ -2158,32 +2273,81 @@ impl SimpleImapService {
         if !uids.is_empty() {
             let set = uid_set(&uids);
             let mut source_validity: Option<String> = None;
-            let outcome = self
-                .with_timeout(
-                    async {
-                        let mut mailbox = self.with_mailbox(&folder, false).await?;
-                        source_validity = mailbox.uid_validity();
-                        mailbox.assert_uid_validity(input.uid_validity.as_deref())?;
-                        let map = mailbox.move_messages(&set, &input.target_folder).await?;
-                        let uidplus = mailbox.uidplus;
-                        let target_validity = if map.is_empty() {
-                            None
-                        } else {
-                            mailbox
-                                .status(&input.target_folder, "UIDVALIDITY")
-                                .await
-                                .ok()
-                                .and_then(|s| s.uid_validity)
-                                .map(|v| v.to_string())
-                        };
-                        Ok((map, uidplus, target_validity))
-                    },
-                    BULK_BATCH_TIMEOUT_MS,
-                    &format!(
-                        "Timed out after {BULK_BATCH_TIMEOUT_MS}ms moving uid set {set} The outcome is unknown: the server may have completed the move, so check the folders before retrying."
-                    ),
-                )
-                .await;
+            let mut message_ids = HashMap::new();
+            let bound = self.move_bound(BULK_BATCH_TIMEOUT_MS);
+            let outcome = tokio::time::timeout(Duration::from_millis(bound), async {
+                let mut mailbox = self.with_mailbox(&folder, false).await?;
+                source_validity = mailbox.uid_validity();
+                mailbox.assert_uid_validity(input.uid_validity.as_deref())?;
+                message_ids = Self::message_ids(&mut mailbox, &set).await;
+                let map = mailbox.move_messages(&set, &input.target_folder).await?;
+                let uidplus = mailbox.uidplus;
+                let target_validity = if map.is_empty() {
+                    None
+                } else {
+                    mailbox
+                        .status(&input.target_folder, "UIDVALIDITY")
+                        .await
+                        .ok()
+                        .and_then(|s| s.uid_validity)
+                        .map(|v| v.to_string())
+                };
+                Ok((map, uidplus, target_validity))
+            })
+            .await;
+            let outcome = match outcome {
+                Ok(result) => result,
+                Err(_) => {
+                    let timed_out = format!(
+                        "Timed out after {bound}ms moving uid set {set} to {}",
+                        input.target_folder
+                    );
+                    let checked = self
+                        .check_timed_out_move(&folder, &uids, &message_ids, &input.target_folder)
+                        .await;
+                    for (uid, outcome) in uids.iter().zip(checked.as_deref().unwrap_or_default()) {
+                        let email_id = create_email_id(&folder, *uid, source_validity.as_deref());
+                        let mut entry = Self::entry(*uid, email_id.clone(), None);
+                        match outcome {
+                            TimedOutMove::Moved {
+                                uid: target,
+                                validity,
+                            } => {
+                                self.uncache_message(&email_id);
+                                entry.target_email_id = Some(create_email_id(
+                                    &input.target_folder,
+                                    *target,
+                                    validity.as_deref(),
+                                ));
+                                succeeded += 1;
+                            }
+                            TimedOutMove::NotMoved => {
+                                entry = Self::entry(
+                                    *uid,
+                                    email_id,
+                                    Some(not_moved_message(
+                                        &format!("{timed_out} (uid {uid})"),
+                                        &folder,
+                                    )),
+                                );
+                                failed += 1;
+                            }
+                            TimedOutMove::Unknown => {
+                                entry = Self::entry(
+                                    *uid,
+                                    email_id,
+                                    Some(unknown_move_message(&timed_out, &checked)),
+                                );
+                                failed += 1;
+                            }
+                        }
+                        results.push(entry);
+                    }
+                    Err(MailError::failed(unknown_move_message(
+                        &timed_out, &checked,
+                    )))
+                }
+            };
             match outcome {
                 Ok((map, uidplus, target_validity)) => {
                     for uid in &uids {
@@ -2207,6 +2371,8 @@ impl SimpleImapService {
                         succeeded += 1;
                     }
                 }
+                // A timed-out MOVE's check already gave each its entry.
+                Err(_) if !results.is_empty() => {}
                 Err(error) => {
                     let message = bulk_execution_error_message(&error);
                     for uid in &uids {
@@ -2698,21 +2864,40 @@ impl SimpleImapService {
         }
         assert_thread_batch_size(matches.len(), input.max_batch_size)?;
         let (mut moved, mut not_moved, mut errors) = (0u64, 0u64, Vec::new());
+        let bound = self.move_bound(BULK_ITEM_TIMEOUT_MS);
         for (folder, uid, email_id, validity) in &matches {
-            let outcome = self
-                .with_timeout(
-                    async {
-                        let mut mailbox = self.with_mailbox(folder, false).await?;
-                        mailbox.assert_uid_validity(validity.as_deref())?;
-                        mailbox.move_messages(&uid.to_string(), &input.destination).await.map(drop)
-                    },
-                    BULK_ITEM_TIMEOUT_MS,
-                    &format!(
-                        "Timed out after {BULK_ITEM_TIMEOUT_MS}ms moving uid {uid} for thread {} The outcome is unknown: the server may have completed the move, so check the folders before retrying.",
-                        input.message_id
-                    ),
-                )
-                .await;
+            let mut message_ids = HashMap::new();
+            let outcome = tokio::time::timeout(Duration::from_millis(bound), async {
+                let mut mailbox = self.with_mailbox(folder, false).await?;
+                mailbox.assert_uid_validity(validity.as_deref())?;
+                message_ids = Self::message_ids(&mut mailbox, &uid.to_string()).await;
+                mailbox
+                    .move_messages(&uid.to_string(), &input.destination)
+                    .await
+                    .map(drop)
+            })
+            .await;
+            let outcome = match outcome {
+                Ok(result) => result,
+                Err(_) => {
+                    let timed_out = format!(
+                        "Timed out after {bound}ms moving uid {uid} for thread {} to {}",
+                        input.message_id, input.destination
+                    );
+                    let checked = self
+                        .check_timed_out_move(folder, &[*uid], &message_ids, &input.destination)
+                        .await;
+                    match checked.as_deref() {
+                        Ok([TimedOutMove::Moved { .. }]) => Ok(()),
+                        Ok([TimedOutMove::NotMoved]) => {
+                            Err(MailError::failed(not_moved_message(&timed_out, folder)))
+                        }
+                        _ => Err(MailError::failed(unknown_move_message(
+                            &timed_out, &checked,
+                        ))),
+                    }
+                }
+            };
             match outcome {
                 Ok(()) => {
                     self.uncache_message(email_id);

@@ -504,7 +504,12 @@ async fn reply(ctx: &ToolContext, call: &Call, all: bool) -> ToolResult {
     ensure_send_allowed(runtime)?;
     let (read_bundle, email_id) =
         ctx.resolve_account_for_email_id(&require_string(args, "emailId")?)?;
-    let detail = read_bundle.imap.get_email_by_id(&email_id).await?;
+    let tool = if all {
+        "reply_all_email"
+    } else {
+        "reply_to_email"
+    };
+    let detail = read_original(&read_bundle.imap, &email_id, tool).await?;
     let given = given_body(args, false)?;
     let reply_all = all || flag(args, "replyAll", false)?;
     let from_name = optional_string(args, "fromName");
@@ -816,6 +821,35 @@ async fn respond_to_invite(ctx: &ToolContext, call: &Call) -> ToolResult {
     Ok(create_text_result(&Value::Object(value), false, &[source]))
 }
 
+/// The original a reply or forward (sent or drafted) is built from, read before anything is sent or saved. A failure
+/// says so, and that a new email instead loses what the tool carries over: an agent falls back to send_email otherwise.
+pub(crate) async fn read_original(
+    imap: &SimpleImapService,
+    email_id: &str,
+    tool: &str,
+) -> ToolResult<EmailDetail> {
+    imap.get_email_by_id(email_id).await.map_err(|mut error| {
+        // A bad id is the caller's to fix, and its error already says how.
+        if !error.is_invalid_argument() {
+            let (done, instead) = if tool.contains("draft") {
+                ("No draft was saved", "drafting")
+            } else {
+                ("Nothing was sent", "sending")
+            };
+            let lost = if tool.contains("forward") {
+                "drop the original message and its attachments"
+            } else {
+                "leave the thread and drop the quoted original"
+            };
+            error.message = format!(
+                "{}. {done}. Retry {tool}; {instead} a new email instead would {lost}.",
+                error.message.trim_end_matches('.')
+            );
+        }
+        error.into()
+    })
+}
+
 /// The original message's own attachments, for a forward: all of them, or the MIME parts listed in `parts`.
 pub(crate) async fn original_attachments(
     bundle: &Bundle,
@@ -864,7 +898,7 @@ async fn forward_email(ctx: &ToolContext, call: &Call) -> ToolResult {
     ensure_send_allowed(runtime)?;
     let (read_bundle, email_id) =
         ctx.resolve_account_for_email_id(&require_string(args, "emailId")?)?;
-    let detail = read_bundle.imap.get_email_by_id(&email_id).await?;
+    let detail = read_original(&read_bundle.imap, &email_id, "forward_email").await?;
     let to = parse_emails(Some(&require_address_list(args, "to")?));
     let cc = parse_emails(optional_address_list(args, "cc").as_deref());
     let bcc = parse_emails(optional_address_list(args, "bcc").as_deref());

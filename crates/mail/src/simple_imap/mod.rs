@@ -140,6 +140,8 @@ pub struct SimpleImapService {
     label_source: StdMutex<Option<Arc<dyn LabelSource>>>,
     /// How long a search of every folder may run (`SEARCH_ALL_FOLDERS_BUDGET_MS`).
     pub(crate) search_budget: Duration,
+    /// Testing: replaces a MOVE's own bound (`BULK_ITEM_TIMEOUT_MS`, `BULK_BATCH_TIMEOUT_MS`).
+    move_timeout: Option<Duration>,
     /// A connection idle this long gets a NOOP, so Bridge keeps the warm session (`conn` is index 0, then the pool).
     keepalive: Duration,
     keepalive_started: Vec<AtomicBool>,
@@ -291,6 +293,7 @@ impl SimpleImapService {
             label_fill_wanted: Arc::new(Notify::new()),
             label_source: StdMutex::new(None),
             search_budget: Duration::from_millis(SEARCH_ALL_FOLDERS_BUDGET_MS),
+            move_timeout: None,
             keepalive: Duration::from_millis(KEEPALIVE_MS),
             keepalive_started: (0..=labels::LABEL_POOL_SIZE + 1)
                 .map(|_| AtomicBool::new(false))
@@ -376,6 +379,24 @@ impl SimpleImapService {
     #[cfg(feature = "testing")]
     pub fn set_search_budget(&mut self, budget: Duration) {
         self.search_budget = budget;
+    }
+
+    /// Testing: how long a MOVE may take before its outcome is checked.
+    #[cfg(feature = "testing")]
+    pub fn set_move_timeout(&mut self, timeout: Duration) {
+        self.move_timeout = Some(timeout);
+    }
+
+    /// A MOVE's bound in ms: `default`, unless a test set another.
+    pub(crate) fn move_bound(&self, default: u64) -> u64 {
+        self.move_timeout.map_or(default, |t| {
+            u64::try_from(t.as_millis()).unwrap_or(u64::MAX)
+        })
+    }
+
+    /// The most one email's move takes: its MOVE's bound and the check after a timeout (`MOVE_CHECK_MS`).
+    pub fn single_move_budget_ms(&self) -> u64 {
+        self.move_bound(BULK_ITEM_TIMEOUT_MS) + MOVE_CHECK_MS
     }
 
     /// The slot's connection, ready for a command. One left with a command a caller gave up on gets READ_SETTLE_MS
