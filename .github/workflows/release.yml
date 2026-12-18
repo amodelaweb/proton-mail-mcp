@@ -99,10 +99,14 @@ jobs:
           # Cross-compiled on the arm64 runner: Apple's toolchain builds both architectures.
           - os: macos-latest
             target: x86_64-apple-darwin
+          # Linux links against glibc 2.28 through zig, whatever the runner's glibc: the binary runs on Debian 11+ and
+          # Ubuntu 22.04+ (a runner-built one needed the runner's 2.39/2.43).
           - os: ubuntu-latest
             target: x86_64-unknown-linux-gnu
+            zig: x86_64
           - os: ubuntu-24.04-arm
             target: aarch64-unknown-linux-gnu
+            zig: aarch64
           - os: windows-latest
             target: x86_64-pc-windows-msvc
     runs-on: ${{ matrix.os }}
@@ -116,6 +120,25 @@ jobs:
         shell: bash
         run: rustup toolchain install stable --profile minimal --target ${{ matrix.target }} && rustup default stable
 
+      - name: ⚡ Install zig and cargo-zigbuild
+        if: matrix.zig
+        env:
+          ZIG: zig-${{ matrix.zig }}-linux-0.14.1
+        run: |
+          curl -fsSL -o "$RUNNER_TEMP/zig.tar.xz" "https://ziglang.org/download/0.14.1/$ZIG.tar.xz"
+          case "${{ matrix.zig }}" in
+            x86_64) sum=24aeeec8af16c381934a6cd7d95c807a8cb2cf7df9fa40d359aa884195c4716c ;;
+            aarch64) sum=f7a654acc967864f7a050ddacfaa778c7504a0eca8d2b678839c21eea47c992b ;;
+          esac
+          echo "$sum  $RUNNER_TEMP/zig.tar.xz" | sha256sum -c -
+          tar -xJf "$RUNNER_TEMP/zig.tar.xz" -C "$RUNNER_TEMP"
+          echo "$RUNNER_TEMP/$ZIG" >> "$GITHUB_PATH"
+
+      - if: matrix.zig
+        uses: taiki-e/install-action@501bf3595e5fdb7b77ce4ef5d2296dfecfe6602c # v2.91.3
+        with:
+          tool: cargo-zigbuild@0.25.0
+
       - name: ✅ Tag matches the workspace version
         shell: bash
         env:
@@ -127,15 +150,26 @@ jobs:
         # A release PR merged before the lockfile job ran tags a Cargo.lock still naming the previous version.
         # `cargo update --workspace` rewrites only our own crates' versions there; every dependency stays pinned,
         # and --locked then proves it.
+        # zigbuild's `<target>.2.28` writes to target/<target>/release like cargo build does.
         run: |
           cargo update --workspace
-          cargo build --release --locked -p proton-mail-mcp --target ${{ matrix.target }}
+          if [ -n "${{ matrix.zig }}" ]; then
+            cargo zigbuild --release --locked -p proton-mail-mcp --target ${{ matrix.target }}.2.28
+          else
+            cargo build --release --locked -p proton-mail-mcp --target ${{ matrix.target }}
+          fi
 
       - name: 💨 Smoke test
         # The x86_64 macOS binary is cross-built on an arm64 runner, which cannot run it.
         if: matrix.target != 'x86_64-apple-darwin'
         shell: bash
         run: target/${{ matrix.target }}/release/proton-mail-mcp --version
+
+      - name: 🐧 Runs on the oldest supported distributions
+        # --version and an MCP session (initialize, tools/list) in Debian 11 and Ubuntu 22.04, on the runner's own
+        # architecture: a binary that needs a newer glibc fails here, not on users' machines.
+        if: matrix.zig
+        run: python3 packaging/smoke_linux.py --bin target/${{ matrix.target }}/release/proton-mail-mcp
 
       - name: 📦 Package
         shell: bash
