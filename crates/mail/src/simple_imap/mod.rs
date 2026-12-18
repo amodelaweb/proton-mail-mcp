@@ -134,6 +134,8 @@ pub struct SimpleImapService {
     label_cache_dirty: AtomicBool,
     /// Reads running right now (a message read, a label lookup): background-class work pauses while any is.
     label_readers: AtomicUsize,
+    /// When the last interactive call ended (epoch ms): background work stays paused INTERACTIVE_QUIET_MS after it.
+    interactive_ended_at: std::sync::atomic::AtomicI64,
     label_warmup_started: AtomicBool,
     /// Wakes the background warm-up (a folder is not read whole).
     label_fill_wanted: Arc<Notify>,
@@ -160,6 +162,8 @@ pub struct SimpleImapService {
 /// The connection with a folder open, held until dropped (imapflow's mailbox lock).
 pub(crate) struct Mailbox<'a> {
     guard: MutexGuard<'a, Option<Conn>>,
+    /// An interactive call's mark, released with the connection (after it, by field order).
+    _interactive: Option<InteractiveGuard<'a>>,
 }
 
 impl Deref for Mailbox<'_> {
@@ -204,6 +208,46 @@ impl Mailbox<'_> {
         }
         Ok(())
     }
+}
+
+/// An interactive call in progress (queued or running): background work waits until none is, and then for
+/// INTERACTIVE_QUIET_MS more (`wait_for_reads`).
+pub struct InteractiveGuard<'a> {
+    active: &'a AtomicUsize,
+    ended_at: &'a std::sync::atomic::AtomicI64,
+}
+
+impl Drop for InteractiveGuard<'_> {
+    fn drop(&mut self) {
+        self.ended_at.store(now_ms(), Ordering::SeqCst);
+        self.active.fetch_sub(1, Ordering::SeqCst);
+    }
+}
+
+tokio::task_local! {
+    /// Set on the task an interactive call runs on: background-class work it does inline (a refresh before a search,
+    /// a sync it asked for) does not wait for the call itself.
+    static INTERACTIVE_TASK: ();
+}
+
+/// Runs `call` as an interactive call (a tool call): marked on every `services` until it ends, and work it does
+/// inline is not held back as background work.
+pub async fn interactive_scope<F: std::future::Future>(
+    services: &[&SimpleImapService],
+    call: F,
+) -> F::Output {
+    let _marks: Vec<InteractiveGuard<'_>> = services.iter().map(|s| s.reading()).collect();
+    INTERACTIVE_TASK.scope((), call).await
+}
+
+/// Runs `work` as part of an interactive call that spawned it (work the caller waits for on another task): it does not
+/// wait for that call's own mark.
+pub async fn on_interactive_task<F: std::future::Future>(work: F) -> F::Output {
+    INTERACTIVE_TASK.scope((), work).await
+}
+
+pub(crate) fn in_interactive_task() -> bool {
+    INTERACTIVE_TASK.try_with(|()| ()).is_ok()
 }
 
 pub(crate) struct PendingGuard<'a>(&'a AtomicUsize);
@@ -289,6 +333,7 @@ impl SimpleImapService {
             label_cache_loaded: AtomicBool::new(false),
             label_cache_dirty: AtomicBool::new(false),
             label_readers: AtomicUsize::new(0),
+            interactive_ended_at: std::sync::atomic::AtomicI64::new(0),
             label_warmup_started: AtomicBool::new(false),
             label_fill_wanted: Arc::new(Notify::new()),
             label_source: StdMutex::new(None),
@@ -505,11 +550,12 @@ impl SimpleImapService {
         *last = Some(Instant::now());
     }
 
-    /// The mailbox lock: the connection with `folder` open, read-only (EXAMINE) or not (SELECT).
+    /// The mailbox lock: an interactive connection (`interactive_connection`) with `folder` open, read-only (EXAMINE)
+    /// or not (SELECT).
     pub(crate) async fn with_mailbox(&self, folder: &str, read_only: bool) -> Result<Mailbox<'_>> {
         self.throttle().await;
-        let guard = self.acquire().await?;
-        self.open_in(guard, folder, read_only).await
+        let (guard, mark) = self.interactive_connection().await?;
+        self.open_in(guard, folder, read_only, Some(mark)).await
     }
 
     /// The background connection with `folder` open read-only, for a sync's long fetches: a read on `conn` never
@@ -517,14 +563,22 @@ impl SimpleImapService {
     pub(crate) async fn with_background_mailbox(&self, folder: &str) -> Result<Mailbox<'_>> {
         self.throttle().await;
         let guard = self.background_connection().await?;
-        self.open_in(guard, folder, true).await
+        self.open_in(guard, folder, true, None).await
     }
 
-    /// A message read's connection, `folder` open read-only: the main one, or, when that is still taken after
-    /// READ_CONN_WAIT_MS, whichever of it and the label connections frees first. A command another caller gave up on
-    /// gets READ_SETTLE_MS to answer before its connection is replaced, so no read inherits a wedged command.
+    /// A message read's connection, `folder` open read-only.
     pub(crate) async fn with_read_mailbox(&self, folder: &str) -> Result<Mailbox<'_>> {
-        self.throttle().await;
+        self.with_mailbox(folder, true).await
+    }
+
+    /// The connection an interactive call (a read or a write) runs on: the main one, or, when that is still taken
+    /// after READ_CONN_WAIT_MS, whichever of it and the label connections frees first (ADR-025, ADR-029). Waiting
+    /// counts as pending, so the IDLE watch on the main connection yields. A command another caller gave up on gets
+    /// READ_SETTLE_MS to answer before its connection is replaced (`ensure_connected`).
+    async fn interactive_connection(
+        &self,
+    ) -> Result<(MutexGuard<'_, Option<Conn>>, InteractiveGuard<'_>)> {
+        let mark = self.reading();
         self.pending_ops.fetch_add(1, Ordering::SeqCst);
         let pending = PendingGuard(&self.pending_ops);
         let main = self.conn.lock();
@@ -547,7 +601,7 @@ impl SimpleImapService {
             lane => &self.label_pool[lane - 1],
         };
         self.start_keepalive(index, slot);
-        self.open_in(guard, folder, true).await
+        Ok((guard, mark))
     }
 
     async fn open_in<'a>(
@@ -555,6 +609,7 @@ impl SimpleImapService {
         mut guard: MutexGuard<'a, Option<Conn>>,
         folder: &str,
         read_only: bool,
+        interactive: Option<InteractiveGuard<'a>>,
     ) -> Result<Mailbox<'a>> {
         // INFALLIBLE: the caller connected it.
         let first = guard
@@ -578,14 +633,19 @@ impl SimpleImapService {
             }
             Err(error) => return Err(error),
         }
-        Ok(Mailbox { guard })
+        Ok(Mailbox {
+            guard,
+            _interactive: interactive,
+        })
     }
 
-    /// The connection without opening a folder (STATUS, LIST, APPEND, CREATE...).
+    /// An interactive connection without opening a folder (STATUS, LIST, APPEND, CREATE...).
     pub(crate) async fn with_connection(&self) -> Result<Mailbox<'_>> {
         self.throttle().await;
+        let (guard, mark) = self.interactive_connection().await?;
         Ok(Mailbox {
-            guard: self.acquire().await?,
+            guard,
+            _interactive: Some(mark),
         })
     }
 
@@ -1112,6 +1172,61 @@ impl SimpleImapService {
         Ok(())
     }
 
+    /// The folder list with counts for background work (the first index): on the background connection only, so it
+    /// never holds a connection an interactive call needs (ADR-029). The cached list while it is younger than
+    /// FOLDER_CACHE_TTL_MS; otherwise LIST, then one STATUS per selectable folder, each after any running read.
+    pub async fn get_folders_in_background(&self) -> Result<Vec<FolderInfo>> {
+        {
+            let state = self.state();
+            if let Some((folders, at)) = &state.folder_cache
+                && self.clock_ms() - at <= FOLDER_CACHE_TTL_MS
+            {
+                return Ok(folders.clone());
+            }
+        }
+        self.wait_for_reads().await;
+        let mut guard = self.background_connection().await?;
+        // INFALLIBLE: background_connection connected it.
+        let mut entries = guard.as_mut().expect("connected").list().await?;
+        for entry in entries
+            .iter_mut()
+            .filter(|e| !e.flags.iter().any(|f| f.eq_ignore_ascii_case("\\Noselect")))
+        {
+            self.wait_for_reads().await;
+            // INFALLIBLE: as above; a failed command marks the connection dead, and the next call replaces it.
+            let conn = guard.as_mut().expect("connected");
+            entry.status = Some(conn.status(&entry.path, "MESSAGES UNSEEN UIDNEXT").await?);
+        }
+        drop(guard);
+        let folders: Vec<FolderInfo> = entries.iter().map(map_folder).collect();
+        let at = self.clock_ms();
+        let mut state = self.state();
+        state.folder_cache = Some((folders.clone(), at));
+        state.folder_structure = Some((folders.clone(), at));
+        Ok(folders)
+    }
+
+    /// `get_folder_structure` for background work: a LIST, when one is needed, on the background connection.
+    pub(crate) async fn background_folder_structure(&self) -> Result<Vec<FolderInfo>> {
+        {
+            let state = self.state();
+            if let Some((folders, at)) = &state.folder_structure
+                && self.clock_ms() - at <= FOLDER_CACHE_TTL_MS
+            {
+                return Ok(folders.clone());
+            }
+        }
+        self.wait_for_reads().await;
+        let mut guard = self.background_connection().await?;
+        // INFALLIBLE: background_connection connected it.
+        let entries = guard.as_mut().expect("connected").list().await?;
+        drop(guard);
+        let folders: Vec<FolderInfo> = entries.iter().map(map_folder).collect();
+        let at = self.clock_ms();
+        self.state().folder_structure = Some((folders.clone(), at));
+        Ok(folders)
+    }
+
     /// Where folders are (paths, flags, roles), without fresh counts: kept across message changes, refreshed when a
     /// folder is created, renamed or deleted, or after the TTL.
     pub(crate) async fn get_folder_structure(&self) -> Result<Vec<FolderInfo>> {
@@ -1166,13 +1281,23 @@ impl SimpleImapService {
         }
     }
 
+    /// Bounded like a message write; a timeout goes to the caller's check of the folder list, which tells whether the
+    /// change happened after all.
     async fn run_folder_mutation(&self, mutation: &FolderMutation) -> Result<()> {
-        let mut connection = self.with_connection().await?;
-        match mutation {
-            FolderMutation::Create(path) => connection.create(path).await,
-            FolderMutation::Rename(from, to) => connection.rename(from, to).await,
-            FolderMutation::Delete(path) => connection.delete_mailbox(path).await,
-        }
+        let run = async {
+            let mut connection = self.with_connection().await?;
+            match mutation {
+                FolderMutation::Create(path) => connection.create(path).await,
+                FolderMutation::Rename(from, to) => connection.rename(from, to).await,
+                FolderMutation::Delete(path) => connection.delete_mailbox(path).await,
+            }
+        };
+        self.with_timeout(
+            run,
+            BULK_ITEM_TIMEOUT_MS,
+            &format!("Timed out after {BULK_ITEM_TIMEOUT_MS}ms changing the folder list"),
+        )
+        .await
     }
 
     pub async fn create_folder(&self, path: &str) -> Result<CreateFolderResult> {

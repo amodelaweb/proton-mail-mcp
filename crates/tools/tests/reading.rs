@@ -388,8 +388,13 @@ async fn search_indexed_emails_does_not_wait_for_the_refresh_while_auto_sync_kee
         (first["total"].clone(), second["total"].clone()),
         (json!(1), json!(1))
     );
-    // The delayed probe is logged once answered.
-    tokio::time::sleep(std::time::Duration::from_millis(3000)).await;
+    // The delayed probe is logged once answered. It is background work: it starts only after the searches, and
+    // INTERACTIVE_QUIET_MS after them (ADR-029).
+    let waited = std::time::Instant::now();
+    while probes() == before && waited.elapsed() < std::time::Duration::from_secs(10) {
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    }
+    tokio::time::sleep(std::time::Duration::from_millis(500)).await;
     assert_eq!(
         probes() - before,
         1,

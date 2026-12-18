@@ -1402,9 +1402,18 @@ impl SimpleImapService {
             }
         }
         let appended = self
-            .with_connection()
-            .await?
-            .append(&folder, &input.raw, &input.flags, internal_date)
+            .with_timeout(
+                async {
+                    self.with_connection()
+                        .await?
+                        .append(&folder, &input.raw, &input.flags, internal_date)
+                        .await
+                },
+                BULK_ITEM_TIMEOUT_MS,
+                &format!(
+                    "Timed out after {BULK_ITEM_TIMEOUT_MS}ms adding the message to {folder}. The outcome is unknown: it may have been added, so check the folder before importing it again."
+                ),
+            )
             .await?;
         let uid = match (appended, &message_id) {
             (Some(uid), _) => Some(uid),

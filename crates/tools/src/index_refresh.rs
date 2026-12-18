@@ -95,7 +95,7 @@ pub async fn mailbox_changed_since_checkpoint(
     let Some(checkpoint) = checkpoints.get(&owned) else {
         return true;
     };
-    let Ok(live) = imap.get_folder_stats(Some(folder)).await else {
+    let Ok(live) = imap.get_folder_stats_in_background(folder).await else {
         return false;
     };
     matches!((live.uid_next, checkpoint.uid_next), (Some(a), Some(b)) if a != b)

@@ -1437,7 +1437,18 @@ impl SimpleImapService {
 
     pub async fn get_folder_stats(&self, folder: Option<&str>) -> Result<FolderStats> {
         let target = folder.unwrap_or("INBOX").to_owned();
-        let mut mailbox = self.with_mailbox(&target, true).await?;
+        let mailbox = self.with_mailbox(&target, true).await?;
+        Self::folder_stats_in(mailbox, target).await
+    }
+
+    /// `get_folder_stats` for background work (an index refresh's change probe): on the background connection, after
+    /// interactive calls (ADR-029).
+    pub async fn get_folder_stats_in_background(&self, folder: &str) -> Result<FolderStats> {
+        let mailbox = self.with_background_mailbox(folder).await?;
+        Self::folder_stats_in(mailbox, folder.to_owned()).await
+    }
+
+    async fn folder_stats_in(mut mailbox: Mailbox<'_>, target: String) -> Result<FolderStats> {
         let exists = mailbox.exists();
         let selected = mailbox.selected.clone().unwrap_or_default();
         let status = mailbox
@@ -2241,11 +2252,17 @@ impl SimpleImapService {
         match &input.resolved_uids {
             Some(uids) => Ok(uids.clone()),
             None => {
-                self.resolve_uids_for_bulk_op(
-                    folder,
-                    input.email_ids.as_deref(),
-                    input.match_.as_ref(),
-                    None,
+                self.with_timeout(
+                    self.resolve_uids_for_bulk_op(
+                        folder,
+                        input.email_ids.as_deref(),
+                        input.match_.as_ref(),
+                        None,
+                    ),
+                    BULK_BATCH_TIMEOUT_MS,
+                    &format!(
+                        "Timed out after {BULK_BATCH_TIMEOUT_MS}ms finding the messages in {folder}; nothing was changed."
+                    ),
                 )
                 .await
             }
@@ -2418,7 +2435,7 @@ impl SimpleImapService {
         if !uids.is_empty() {
             let set = uid_set(&uids);
             let mut validity: Option<String> = None;
-            let outcome: Result<HashSet<u32>> = async {
+            let delete = async {
                 match &trash {
                     None => {
                         // Permanent: EXPUNGE says nothing per UID, so which exist is checked before.
@@ -2448,8 +2465,16 @@ impl SimpleImapService {
                         })
                     }
                 }
-            }
-            .await;
+            };
+            let outcome: Result<HashSet<u32>> = self
+                .with_timeout(
+                    delete,
+                    BULK_BATCH_TIMEOUT_MS,
+                    &format!(
+                        "Timed out after {BULK_BATCH_TIMEOUT_MS}ms deleting uid set {set} in {folder}. The outcome is unknown: the server may have completed the delete, so check the folder before retrying."
+                    ),
+                )
+                .await;
             match outcome {
                 Ok(existing) => {
                     for uid in &uids {
@@ -2505,7 +2530,7 @@ impl SimpleImapService {
         if !uids.is_empty() {
             let set = uid_set(&uids);
             let mut validity: Option<String> = None;
-            let outcome: Result<HashMap<u32, Vec<String>>> = async {
+            let update = async {
                 let mut mailbox = self.with_mailbox(&folder, false).await?;
                 validity = mailbox.uid_validity();
                 mailbox.assert_uid_validity(input.uid_validity.as_deref())?;
@@ -2531,8 +2556,17 @@ impl SimpleImapService {
                         (message.uid, not_applied)
                     })
                     .collect())
-            }
-            .await;
+            };
+            // Setting a flag twice is harmless: a timeout here can simply be retried.
+            let outcome: Result<HashMap<u32, Vec<String>>> = self
+                .with_timeout(
+                    update,
+                    BULK_BATCH_TIMEOUT_MS,
+                    &format!(
+                        "Timed out after {BULK_BATCH_TIMEOUT_MS}ms updating flags of uid set {set} in {folder}; the flags may be partly set, and repeating the call is safe."
+                    ),
+                )
+                .await;
             match outcome {
                 Ok(not_applied_by_uid) => {
                     for uid in &uids {
@@ -2596,6 +2630,8 @@ impl SimpleImapService {
         let mut results = Vec::new();
         let (mut succeeded, mut failed) = (0u64, 0u64);
         let mut aborted = false;
+        let steps = 2 + input.labels_to_add.len() + input.labels_to_remove.len();
+        let label_item_budget_ms = BULK_ITEM_TIMEOUT_MS * steps as u64;
         for uid in &uids {
             let email_id = create_email_id(&folder, *uid, validity.as_deref());
             if aborted {
@@ -2617,9 +2653,11 @@ impl SimpleImapService {
                         &input.labels_to_remove,
                         validity.as_deref(),
                     ),
-                    BULK_ITEM_TIMEOUT_MS,
+                    // Each step inside (the existence check, each label's copy or removal) has its own bound and
+                    // message; this one only catches what none of them covers, so it never fires first.
+                    label_item_budget_ms,
                     &format!(
-                        "Timed out after {BULK_ITEM_TIMEOUT_MS}ms updating labels for {email_id}"
+                        "Timed out after {label_item_budget_ms}ms updating labels for {email_id}"
                     ),
                 )
                 .await;
@@ -3087,6 +3125,8 @@ impl SimpleImapService {
         &self,
         mut input: SyncEmailsInput,
     ) -> Result<CollectResult> {
+        // The folder list on the background connection: resolving the folders below then needs no interactive one.
+        self.background_folder_structure().await?;
         let named = input
             .folder
             .as_deref()
@@ -3189,10 +3229,25 @@ impl SimpleImapService {
             }
         }
         self.state().last_sync_at = Some(synced_at.clone());
+        // The folder list from LIST (cached, or on the background connection), with this pass's own counts for the
+        // folders it opened: no STATUS sweep of every folder after each pass (ADR-029). The index keeps the last
+        // counts it had for the others.
+        let mut folders = self.background_folder_structure().await?;
+        let fresh = |folder: &mut FolderInfo| {
+            if let Some(stat) = folder_stats.iter().find(|s| s.folder == folder.path) {
+                folder.messages = stat.total;
+                folder.uid_next = stat.uid_next;
+            }
+        };
+        folders.iter_mut().for_each(fresh);
+        // The cached counts too: the first index reads them to see mail that arrived after its walk.
+        if let Some((cached, _)) = &mut self.state().folder_cache {
+            cached.iter_mut().for_each(fresh);
+        }
         Ok(CollectResult {
             synced_at,
             full,
-            folders: self.get_folders(true).await?,
+            folders,
             folder_stats,
             emails,
             complete: remaining.is_empty() && failed_folders.is_empty(),
