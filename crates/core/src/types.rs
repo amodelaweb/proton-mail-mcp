@@ -835,6 +835,9 @@ pub struct FlagSweep {
     pub present: Vec<u32>,
     pub unseen: Vec<u32>,
     pub flagged: Vec<u32>,
+    /// The UIDs swept (a reconcile window, ADR-031); `None`: the whole folder.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub range: Option<(u32, u32)>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -869,6 +872,10 @@ pub struct MailboxSyncCheckpoint {
     pub folder_observed_empty: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub incremental_resume_uid: Option<u32>,
+    /// A reconcile of covered history in progress (ADR-031): the next window ends just below this UID. It never
+    /// lowers `backfilled_to_uid`, which says how much history the index holds.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reconcile_resume_uid: Option<u32>,
     /// In memory only, never persisted.
     #[serde(skip)]
     pub flag_sweep: Option<FlagSweep>,

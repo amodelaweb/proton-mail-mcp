@@ -90,6 +90,9 @@ pub const KEEPALIVE_MS: u64 = 10 * 60 * 1000;
 pub const LOCATE_BUDGET_MS: u64 = 20_000;
 /// How long a fully backfilled folder goes without a history re-walk.
 const RECONCILE_INTERVAL_MS: i64 = 24 * 60 * 60 * 1000;
+/// UIDs per reconcile window: flags only (`(UID FLAGS)`), so a 60,000-message folder is re-checked in 12 syncs, not
+/// re-fetched 100 bodies at a time (ADR-031).
+pub const RECONCILE_WINDOW_UIDS: i64 = 5_000;
 
 /// A stale id: the folder was recreated since the id was made, so its UID may now name another message.
 pub const UID_VALIDITY_MISMATCH_ERROR: &str = "This email reference is from before the mailbox changed (folder was recreated or migrated) and no longer points to a valid message. Re-fetch the email (e.g. via search_emails or get_emails) to get a current reference.";
@@ -250,6 +253,10 @@ pub struct FolderSyncPlan {
     /// The bounded forward catch-up of new mail after backfill; it never looks at older UIDs, so it must not reset
     /// the history-reconcile clock.
     pub catch_up: bool,
+    /// A reconcile window over covered history (ADR-031): its UIDs' flags and presence only, `(start, end)`.
+    pub reconcile: Option<(u32, u32)>,
+    /// Where the reconcile continues next (the next window ends below it); `None`: none in progress.
+    pub reconcile_resume_uid: Option<u32>,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -295,6 +302,8 @@ fn plan(
         folder_observed_empty: None,
         incremental_resume_uid: None,
         catch_up: false,
+        reconcile: None,
+        reconcile_resume_uid: None,
     }
 }
 
@@ -348,19 +357,24 @@ pub fn plan_folder_sync(input: &PlanInput<'_>) -> FolderSyncPlan {
                 last_full_ms.is_some_and(|last| now_ms - last > RECONCILE_INTERVAL_MS);
             let count_changed =
                 previous_total.is_some_and(|total| u64::from(input.exists) != total);
-            let history_walk = || {
-                let re_start = clamp_uid((highest - limit + 1).max(1));
+            // A reconcile re-checks covered history for deletions and flag changes: a window of flags below `top`,
+            // continued from its own cursor. It never lowers the history floor, which stays at `floor` (ADR-031).
+            let reconcile_cursor = checkpoint
+                .and_then(|c| c.reconcile_resume_uid)
+                .map(i64::from);
+            let reconcile = |top: i64| {
+                let start = (top - RECONCILE_WINDOW_UIDS + 1).max(1);
                 FolderSyncPlan {
-                    start_uid: Some(re_start),
-                    end_uid: Some(highest_known_uid),
-                    backfilled_to_uid: Some(re_start),
+                    backfilled_to_uid: Some(floor),
+                    reconcile: Some((clamp_uid(start), clamp_uid(top))),
+                    reconcile_resume_uid: (start > 1).then(|| clamp_uid(start)),
                     ..plan(folder, SyncStrategy::Full, true, highest_known_uid)
                 }
             };
             // A catch-up already in progress finishes first: its cursor is only valid until the window reaches the
             // top.
-            if reconcile_due && catch_up_cursor.is_none() {
-                return history_walk();
+            if reconcile_due && catch_up_cursor.is_none() && reconcile_cursor.is_none() {
+                return reconcile(highest);
             }
             if highest > prior_highest {
                 // A bounded catch-up of the new range, walked forward; highestUid only advances once it reaches the
@@ -377,11 +391,15 @@ pub fn plan_folder_sync(input: &PlanInput<'_>) -> FolderSyncPlan {
                     backfilled_to_uid: Some(floor),
                     incremental_resume_uid: (end != highest).then(|| clamp_uid(end)),
                     catch_up: true,
+                    reconcile_resume_uid: reconcile_cursor.map(clamp_uid),
                     ..plan(folder, SyncStrategy::Full, true, highest_known_uid)
                 };
             }
+            if let Some(cursor) = reconcile_cursor {
+                return reconcile(cursor - 1);
+            }
             if count_changed || reconcile_due {
-                return history_walk();
+                return reconcile(highest);
             }
             return FolderSyncPlan {
                 backfilled_to_uid: Some(floor),

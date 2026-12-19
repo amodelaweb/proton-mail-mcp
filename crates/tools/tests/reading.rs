@@ -1124,3 +1124,67 @@ async fn a_slow_read_logs_its_phases_at_info_level() {
         "{text}"
     );
 }
+
+/// A fully indexed folder stays covered through a reconcile pass (ADR-031): after a message is deleted elsewhere (its
+/// count changes), the next full sync re-checks history without reopening it, so an all-folders search still answers
+/// from the index.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_reconcile_after_a_count_change_keeps_a_folder_covered() {
+    let mut folders = inbox_and_sent(vec![dated(1, "Booking reminder", 9)]);
+    folders.push((
+        "Folders/Travel".into(),
+        pmb_mail::testing::fake_bridge::FakeFolder::new(
+            3,
+            (1..=120)
+                .map(|uid| dated(uid, &format!("Booking receipt {uid}"), 10))
+                .collect(),
+        ),
+    ));
+    let bridge = common::bridge("owner@example.com", folders).await;
+    let dir = tempfile::tempdir().unwrap();
+    let mut config = common::config(
+        vec![common::account(
+            "owner@example.com",
+            bridge.port,
+            &dir.path().display().to_string(),
+        )],
+        common::runtime(),
+    );
+    config.auto_sync = true;
+    config.runtime.auto_sync_folder = Some("*".into());
+    config.runtime.auto_sync_full = true;
+    config.runtime.auto_sync_limit_per_folder = 50;
+    config.runtime.startup_sync = false;
+    config.runtime.idle_watch_enabled = false;
+    let dispatcher = pmb_tools::Dispatcher::new(config).unwrap();
+    dispatcher.start_background_work();
+    let sync = || async {
+        let ran = common::call(&dispatcher, "run_background_sync", json!({})).await;
+        assert!(!ran.error, "{}", ran.text);
+    };
+    let search = || async {
+        common::call(
+            &dispatcher,
+            "search_emails",
+            json!({ "subject": "receipt 7" }),
+        )
+        .await
+        .json
+        .unwrap()
+    };
+    // Three windows of 50 walk the folder's history down to UID 1.
+    for _ in 0..3 {
+        sync().await;
+    }
+    assert_eq!(search().await["source"], "index");
+
+    bridge
+        .state()
+        .folder_mut("Folders/Travel")
+        .unwrap()
+        .messages
+        .retain(|m| m.uid != 5);
+    sync().await;
+    let answer = search().await;
+    assert_eq!(answer["source"], "index", "{answer}");
+}

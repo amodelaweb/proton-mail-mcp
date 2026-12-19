@@ -3317,7 +3317,7 @@ impl SimpleImapService {
         let selected = mailbox.selected.clone().unwrap_or_default();
         let uid_validity = selected.uid_validity.map(|v| v.to_string());
         let exists = selected.exists;
-        let flag_sweep = self.maybe_sweep_flags(&mut mailbox, folder, exists).await;
+        let mut flag_sweep = self.maybe_sweep_flags(&mut mailbox, folder, exists).await;
         let plan = plan_folder_sync(&PlanInput {
             folder,
             exists,
@@ -3328,6 +3328,10 @@ impl SimpleImapService {
             checkpoint,
             now: None,
         });
+        // A reconcile window: the flags of its UIDs only, unless the whole folder was just swept (ADR-031).
+        if let (Some(range), None) = (plan.reconcile, &flag_sweep) {
+            flag_sweep = self.sweep_flags_in(&mut mailbox, folder, range).await;
+        }
         let base = MailboxSyncCheckpoint {
             folder: folder.to_owned(),
             uid_validity: uid_validity.clone(),
@@ -3343,6 +3347,7 @@ impl SimpleImapService {
             total: Some(u64::from(exists)),
             backfilled_to_uid: plan.backfilled_to_uid,
             incremental_resume_uid: plan.incremental_resume_uid,
+            reconcile_resume_uid: plan.reconcile_resume_uid,
             flag_sweep,
             ..MailboxSyncCheckpoint::default()
         };
@@ -3437,6 +3442,49 @@ impl SimpleImapService {
             },
             emails,
         ))
+    }
+
+    /// A flags-only FETCH of `range`, a reconcile window: what is gone, read or starred there. `None` when it failed
+    /// (a partial answer would look like deletions).
+    async fn sweep_flags_in(
+        &self,
+        mailbox: &mut Mailbox<'_>,
+        folder: &str,
+        (start, end): (u32, u32),
+    ) -> Option<FlagSweep> {
+        self.wait_for_reads().await;
+        let messages = match mailbox
+            .fetch(&format!("{start}:{end}"), "(UID FLAGS)", true)
+            .await
+        {
+            Ok(messages) => messages,
+            Err(error) => {
+                logger().warn(
+                    "Reconcile window failed",
+                    "SimpleIMAPService",
+                    Some(json!({ "folder": folder, "error": error.message })),
+                );
+                return None;
+            }
+        };
+        let mut sweep = FlagSweep {
+            range: Some((start, end)),
+            ..FlagSweep::default()
+        };
+        for message in messages
+            .into_iter()
+            .filter(|m| (start..=end).contains(&m.uid))
+        {
+            let flags = message.flags.unwrap_or_default();
+            sweep.present.push(message.uid);
+            if !flags.iter().any(|f| f == "\\Seen") {
+                sweep.unseen.push(message.uid);
+            }
+            if flags.iter().any(|f| f == "\\Flagged") {
+                sweep.flagged.push(message.uid);
+            }
+        }
+        Some(sweep)
     }
 
     /// A flags-only FETCH of the whole folder every few minutes, so mail read or deleted elsewhere long ago reaches

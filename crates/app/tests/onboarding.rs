@@ -633,3 +633,98 @@ async fn mail_that_arrives_after_a_folder_was_first_indexed_is_indexed_before_th
     assert_eq!(checkpoint.incremental_resume_uid, None, "{checkpoint:?}");
     assert_eq!(promo_rows(&index), 1048);
 }
+
+// ---- a reconcile pass keeps a folder covered (ADR-031) ---------------------------------------------------------------
+
+/// One full sync of every folder, as the background sync runs it, recorded; `aged` makes the last history pass a day
+/// and more old first.
+async fn full_sync(imap: &SimpleImapService, index: &LocalIndexService, aged: bool) {
+    let mut checkpoints: HashMap<String, pmb_core::types::MailboxSyncCheckpoint> = index
+        .get_sync_checkpoint_map()
+        .unwrap()
+        .into_iter()
+        .collect();
+    if aged {
+        for checkpoint in checkpoints.values_mut() {
+            checkpoint.last_full_sync_at = Some("2020-01-01T00:00:00.000Z".into());
+        }
+    }
+    let snapshot = imap
+        .collect_emails_for_index(pmb_mail::simple_imap::SyncEmailsInput {
+            folder: Some("*".into()),
+            full: true,
+            limit_per_folder: Some(100),
+            checkpoints: Some(checkpoints),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    index
+        .record_snapshot(&pmb_index::SnapshotInput {
+            folders: snapshot.folders,
+            folder_list_complete: true,
+            emails: snapshot.emails,
+            synced_at: snapshot.synced_at,
+            folder_stats: snapshot.folder_stats,
+        })
+        .unwrap();
+}
+
+async fn covered_promo(
+    messages: u32,
+) -> (
+    FakeBridge,
+    TempDir,
+    Arc<SimpleImapService>,
+    Arc<LocalIndexService>,
+) {
+    let bridge = promo_bridge(sparse(1..=messages)).await;
+    let dir = tempfile::tempdir().unwrap();
+    let (imap, index) = services(&config(bridge.port, &dir));
+    let options = FirstIndexOptions {
+        window: 100,
+        deadline: None,
+    };
+    assert!(
+        run_first_index(&imap, &index, options, |_| {})
+            .await
+            .unwrap()
+            .complete()
+    );
+    assert!(promo_checkpoint(&index).history_complete());
+    (bridge, dir, imap, index)
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_count_change_reconciles_without_reopening_the_folders_history() {
+    let (bridge, _dir, imap, index) = covered_promo(1000).await;
+    // Deleted by another client: the count changes, the top does not.
+    bridge
+        .state()
+        .folder_mut("Folders/Promo")
+        .unwrap()
+        .messages
+        .retain(|m| m.uid != 500);
+    full_sync(&imap, &index, false).await;
+    let checkpoint = promo_checkpoint(&index);
+    assert!(checkpoint.history_complete(), "{checkpoint:?}");
+    assert_eq!(checkpoint.backfilled_to_uid, Some(1));
+    // The reconcile walks history on its own cursor, and finds the deletion when it reaches it.
+    for _ in 0..10 {
+        full_sync(&imap, &index, false).await;
+        assert!(promo_checkpoint(&index).history_complete());
+    }
+    assert_eq!(promo_rows(&index), 999);
+    assert_eq!(promo_checkpoint(&index).reconcile_resume_uid, None);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_day_old_history_pass_reconciles_without_reopening_the_folders_history() {
+    let (bridge, _dir, imap, index) = covered_promo(1000).await;
+    // Read elsewhere: only a reconcile (or a flag sweep) can notice.
+    bridge.state().folder_mut("Folders/Promo").unwrap().messages[0].add_flag("\\Seen");
+    full_sync(&imap, &index, true).await;
+    let checkpoint = promo_checkpoint(&index);
+    assert!(checkpoint.history_complete(), "{checkpoint:?}");
+    assert_eq!(checkpoint.backfilled_to_uid, Some(1));
+}
