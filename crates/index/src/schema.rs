@@ -77,7 +77,8 @@ pub(crate) const SCHEMA_SQL: &str = r"
         fetched INTEGER,
         total INTEGER,
         backfilled_to_uid INTEGER,
-        incremental_resume_uid INTEGER
+        incremental_resume_uid INTEGER,
+        reconcile_resume_uid INTEGER
       );
 
       CREATE INDEX IF NOT EXISTS idx_messages_folder ON messages(folder);
@@ -257,6 +258,17 @@ pub(crate) fn ensure_messages_columns(db: &Connection) -> rusqlite::Result<()> {
     if !has_sync("incremental_resume_uid") {
         db.execute_batch("ALTER TABLE sync_state ADD COLUMN incremental_resume_uid INTEGER")?;
     }
+    if !has_sync("reconcile_resume_uid") {
+        db.execute_batch("ALTER TABLE sync_state ADD COLUMN reconcile_resume_uid INTEGER")?;
+        // Once, with the column: before it, a reconcile re-walk raised the history floor of a folder that was fully
+        // indexed (ADR-031). A folder with a floor above 1 whose rows already number at least the server's count was
+        // covered and is again; a folder whose history is really unfinished has fewer rows, and keeps its floor.
+        db.execute_batch(
+            "UPDATE sync_state SET backfilled_to_uid = 1
+             WHERE backfilled_to_uid > 1 AND total IS NOT NULL AND total > 0
+               AND (SELECT COUNT(*) FROM messages WHERE messages.folder = sync_state.folder) >= total",
+        )?;
+    }
     Ok(())
 }
 
@@ -371,6 +383,7 @@ pub(crate) fn row_to_checkpoint(row: &Row<'_>) -> rusqlite::Result<MailboxSyncCh
         backfilled_to_uid: to_u32(row.get("backfilled_to_uid")?),
         folder_observed_empty: None,
         incremental_resume_uid: to_u32(row.get("incremental_resume_uid")?),
+        reconcile_resume_uid: to_u32(row.get("reconcile_resume_uid")?),
         flag_sweep: None,
     })
 }

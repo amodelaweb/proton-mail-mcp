@@ -442,7 +442,7 @@ fn plan_folder_sync_full_true_after_backfill_walks_a_large_arrival_forward_in_bo
 }
 
 #[test]
-fn plan_folder_sync_full_true_after_backfill_re_walks_history_when_the_message_count_changed() {
+fn plan_folder_sync_full_true_after_backfill_reconciles_history_when_the_message_count_changed() {
     let cp = MailboxSyncCheckpoint {
         backfilled_to_uid: Some(1),
         highest_uid: Some(100),
@@ -451,13 +451,65 @@ fn plan_folder_sync_full_true_after_backfill_re_walks_history_when_the_message_c
     };
     let plan = plan_folder_sync(&input("INBOX", 99, 101, "1", true, 50, Some(&cp)));
     assert!(plan.changed);
-    assert_eq!(plan.start_uid, Some(51));
-    assert_eq!(plan.end_uid, Some(100));
+    // Flags and presence of the window, no bodies; the history floor stays at 1 (ADR-031).
+    assert_eq!(plan.reconcile, Some((1, 100)));
+    assert_eq!((plan.start_uid, plan.end_uid), (None, None));
+    assert_eq!(plan.backfilled_to_uid, Some(1), "history stays covered");
+    assert_eq!(plan.reconcile_resume_uid, None, "one window covers it");
+}
+
+#[test]
+fn a_reconcile_of_a_big_folder_walks_down_on_its_own_cursor_and_lets_new_mail_through_first() {
+    let base = MailboxSyncCheckpoint {
+        backfilled_to_uid: Some(1),
+        highest_uid: Some(12_000),
+        total: Some(12_000),
+        ..checkpoint("INBOX", "1")
+    };
+    let window = pmb_mail::simple_imap::RECONCILE_WINDOW_UIDS as u32;
+    let first = plan_folder_sync(&input("INBOX", 11_999, 12_001, "1", true, 100, Some(&base)));
+    assert_eq!(first.reconcile, Some((12_000 - window + 1, 12_000)));
+    assert_eq!(first.reconcile_resume_uid, Some(12_000 - window + 1));
+    assert_eq!(first.backfilled_to_uid, Some(1));
+    // Continued from its cursor, the count now matching.
+    let walking = MailboxSyncCheckpoint {
+        total: Some(11_999),
+        reconcile_resume_uid: first.reconcile_resume_uid,
+        ..base.clone()
+    };
+    let second = plan_folder_sync(&input(
+        "INBOX",
+        11_999,
+        12_001,
+        "1",
+        true,
+        100,
+        Some(&walking),
+    ));
     assert_eq!(
-        plan.backfilled_to_uid,
-        Some(51),
-        "restarts the ordinary backfill walk from the top"
+        second.reconcile,
+        Some((12_000 - 2 * window + 1, 12_000 - window))
     );
+    // New mail first: a catch-up that keeps the reconcile cursor.
+    let catch_up = plan_folder_sync(&input(
+        "INBOX",
+        12_000,
+        12_002,
+        "1",
+        true,
+        100,
+        Some(&walking),
+    ));
+    assert!(catch_up.catch_up && catch_up.reconcile.is_none());
+    assert_eq!(catch_up.reconcile_resume_uid, first.reconcile_resume_uid);
+    // The last window reaches UID 1 and ends the reconcile.
+    let last = MailboxSyncCheckpoint {
+        reconcile_resume_uid: Some(2_001),
+        ..walking
+    };
+    let done = plan_folder_sync(&input("INBOX", 11_999, 12_001, "1", true, 100, Some(&last)));
+    assert_eq!(done.reconcile, Some((1, 2_000)));
+    assert_eq!(done.reconcile_resume_uid, None);
 }
 
 #[test]

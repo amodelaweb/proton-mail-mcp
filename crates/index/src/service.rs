@@ -1594,9 +1594,9 @@ impl Session<'_> {
             tx.prepare_cached(
                 "
       INSERT INTO sync_state (
-        folder, uid_validity, uid_next, highest_uid, last_sync_at, last_full_sync_at, strategy, changed, fetched, total, backfilled_to_uid, incremental_resume_uid
+        folder, uid_validity, uid_next, highest_uid, last_sync_at, last_full_sync_at, strategy, changed, fetched, total, backfilled_to_uid, incremental_resume_uid, reconcile_resume_uid
       ) VALUES (
-        @folder, @uid_validity, @uid_next, @highest_uid, @last_sync_at, @last_full_sync_at, @strategy, @changed, @fetched, @total, @backfilled_to_uid, @incremental_resume_uid
+        @folder, @uid_validity, @uid_next, @highest_uid, @last_sync_at, @last_full_sync_at, @strategy, @changed, @fetched, @total, @backfilled_to_uid, @incremental_resume_uid, @reconcile_resume_uid
       )
       ON CONFLICT(folder) DO UPDATE SET
         uid_validity = excluded.uid_validity,
@@ -1609,7 +1609,8 @@ impl Session<'_> {
         fetched = excluded.fetched,
         total = excluded.total,
         backfilled_to_uid = excluded.backfilled_to_uid,
-        incremental_resume_uid = excluded.incremental_resume_uid
+        incremental_resume_uid = excluded.incremental_resume_uid,
+        reconcile_resume_uid = excluded.reconcile_resume_uid
     ",
             )?
             .execute(named_params! {
@@ -1625,6 +1626,7 @@ impl Session<'_> {
                 "@total": opt_i64(stat.total),
                 "@backfilled_to_uid": if reset { None } else { stat.backfilled_to_uid },
                 "@incremental_resume_uid": if reset { None } else { stat.incremental_resume_uid },
+                "@reconcile_resume_uid": if reset { None } else { stat.reconcile_resume_uid },
             })?;
         }
 
@@ -1810,12 +1812,21 @@ impl Session<'_> {
             let unseen: HashSet<u32> = sweep.unseen.iter().copied().collect();
             let flagged: HashSet<u32> = sweep.flagged.iter().copied().collect();
             type SweepRow = (String, i64, i64, i64, Option<String>);
+            // A reconcile window sweeps its UID range only: rows outside it are not judged.
+            let (low, high) = sweep.range.unwrap_or((0, u32::MAX));
             let rows: Vec<SweepRow> = tx
                 .prepare_cached(
-                    "SELECT email_id, uid, is_read, is_starred, flags_json FROM messages WHERE folder = ?",
+                    "SELECT email_id, uid, is_read, is_starred, flags_json FROM messages
+                     WHERE folder = ? AND uid BETWEEN ? AND ?",
                 )?
-                .query_map([&stat.folder], |row| {
-                    Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?, row.get(4)?))
+                .query_map(params![&stat.folder, low, high], |row| {
+                    Ok((
+                        row.get(0)?,
+                        row.get(1)?,
+                        row.get(2)?,
+                        row.get(3)?,
+                        row.get(4)?,
+                    ))
                 })?
                 .collect::<rusqlite::Result<_>>()?;
             for (email_id, uid, is_read_now, is_starred_now, flags_json) in rows {
@@ -2025,7 +2036,7 @@ impl Session<'_> {
             .db
             .prepare_cached(
                 "
-        SELECT folder, uid_validity, uid_next, highest_uid, last_sync_at, last_full_sync_at, strategy, changed, fetched, total, backfilled_to_uid, incremental_resume_uid
+        SELECT folder, uid_validity, uid_next, highest_uid, last_sync_at, last_full_sync_at, strategy, changed, fetched, total, backfilled_to_uid, incremental_resume_uid, reconcile_resume_uid
         FROM sync_state
         ORDER BY folder ASC
       ",
