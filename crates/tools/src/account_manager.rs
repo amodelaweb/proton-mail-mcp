@@ -63,6 +63,8 @@ pub struct AccountBundle {
     /// What happened on this account while nobody asked (get_events).
     pub event_log: Arc<EventLogService>,
     pub own_addresses: Vec<String>,
+    /// The refresh before an indexed search: whether one is running, and how long to skip it after a failure.
+    pub search_refresh: Arc<crate::index_refresh::SearchRefreshState>,
 }
 
 impl std::fmt::Debug for AccountBundle {
@@ -399,6 +401,7 @@ fn build_account_bundle(account: &AccountConfig, base: &ProtonMailConfig) -> Arc
         contacts: Arc::new(ContactService::new(&config)),
         event_log,
         own_addresses,
+        search_refresh: Arc::default(),
         config,
     });
 

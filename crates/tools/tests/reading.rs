@@ -391,7 +391,8 @@ async fn search_indexed_emails_does_not_wait_for_the_refresh_while_auto_sync_kee
     // The delayed probe is logged once answered. It is background work: it starts only after the searches, and
     // INTERACTIVE_QUIET_MS after them (ADR-029).
     let waited = std::time::Instant::now();
-    while probes() == before && waited.elapsed() < std::time::Duration::from_secs(10) {
+    // A generous ceiling: the loop ends as soon as the probe shows (CONTRIBUTING: tests do not bound wall-clock time).
+    while probes() == before && waited.elapsed() < std::time::Duration::from_secs(60) {
         tokio::time::sleep(std::time::Duration::from_millis(100)).await;
     }
     tokio::time::sleep(std::time::Duration::from_millis(500)).await;
@@ -1187,4 +1188,76 @@ async fn a_reconcile_after_a_count_change_keeps_a_folder_covered() {
     sync().await;
     let answer = search().await;
     assert_eq!(answer["source"], "index", "{answer}");
+}
+
+/// A background refresh cancelled before it ran (the runtime it was spawned on shut down) does not leave the account
+/// marked as refreshing: the next search's refresh still runs and probes the folder.
+#[test]
+fn a_cancelled_background_refresh_does_not_block_the_next_one() {
+    let main = tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let (bridge, dispatcher, _dir) = main.block_on(async {
+        let bridge = common::bridge(
+            "owner@example.com",
+            inbox(vec![message(1, "Quarterly report", "a@x.com")]),
+        )
+        .await;
+        let dir = tempfile::tempdir().unwrap();
+        let mut config = common::config(
+            vec![common::account(
+                "owner@example.com",
+                bridge.port,
+                &dir.path().display().to_string(),
+            )],
+            common::runtime(),
+        );
+        config.auto_sync = true;
+        config.runtime.startup_sync = false;
+        config.runtime.idle_watch_enabled = false;
+        let dispatcher = pmb_tools::Dispatcher::new(config).unwrap();
+        // An empty index: the search waits for its first fill.
+        let filled = common::call(
+            &dispatcher,
+            "search_indexed_emails",
+            json!({ "query": "quarterly" }),
+        )
+        .await;
+        assert_eq!(filled.json.unwrap()["total"], 1);
+        dispatcher.start_background_work();
+        (bridge, dispatcher, dir)
+    });
+    let probes = || {
+        bridge
+            .commands()
+            .iter()
+            .filter(|c| c.as_str() == "STATUS \"INBOX\" (MESSAGES UNSEEN UIDNEXT UIDVALIDITY)")
+            .count()
+    };
+    let search = || {
+        common::call(
+            &dispatcher,
+            "search_indexed_emails",
+            json!({ "query": "quarterly" }),
+        )
+    };
+
+    // A search on a runtime that ends at once: its background refresh is spawned there, and dropped before it probes.
+    let short = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    short.block_on(search());
+    drop(short);
+    let before = probes();
+
+    main.block_on(async {
+        search().await;
+        let waited = std::time::Instant::now();
+        while probes() == before && waited.elapsed() < std::time::Duration::from_secs(60) {
+            tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        }
+    });
+    assert_eq!(probes() - before, 1, "the next search's refresh ran");
 }

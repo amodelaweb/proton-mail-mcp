@@ -1,8 +1,8 @@
 //! `tools/index-refresh.ts`: keeping the local index fresh for the tools that read it: refresh before a search or a
 //! digest, with a time limit, and a probe that tells whether a folder changed.
 
-use std::collections::{HashMap, HashSet};
-use std::sync::{Mutex, PoisonError};
+use std::collections::HashMap;
+use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
 use std::time::Duration;
 
 use pmb_core::js::{iso_string, now_millis};
@@ -111,68 +111,64 @@ pub const SEARCH_REFRESH_BACKOFF_MS: i64 = 60_000;
 /// Bound of a refresh run in the background, so a hung one never holds the single flight forever.
 pub const SEARCH_REFRESH_BACKGROUND_TIMEOUT_MS: u64 = 120_000;
 
-static SEARCH_REFRESH_SKIP_UNTIL: Mutex<Option<HashMap<usize, i64>>> = Mutex::new(None);
-/// Accounts with a background refresh in flight.
-static SEARCH_REFRESH_IN_FLIGHT: Mutex<Option<HashSet<usize>>> = Mutex::new(None);
+/// One account's refresh-before-search state. Kept on the account, not in a process-wide map keyed by its address:
+/// an account dropped with a refresh still running (a test's runtime ending, a panic) must not leave a stale
+/// "in flight" behind for the next account at that address, or for itself.
+#[derive(Debug, Default)]
+pub struct SearchRefreshState {
+    /// Epoch ms until which refreshes are skipped after a failure.
+    skip_until: AtomicI64,
+    /// A background refresh is running.
+    in_flight: AtomicBool,
+}
 
-fn bundle_key(bundle: &AccountBundle) -> usize {
-    std::ptr::from_ref(bundle) as usize
+/// Clears `in_flight` however the background refresh ends: finished, cancelled with its runtime, or panicked.
+struct InFlight(Arc<SearchRefreshState>);
+
+impl Drop for InFlight {
+    fn drop(&mut self) {
+        self.0.in_flight.store(false, Ordering::SeqCst);
+    }
 }
 
 /// Before a search of the index. While the background sync (interval and IDLE watch) keeps the index current, the
 /// search is served at once and the refresh runs in the background, one per account at a time. Otherwise (auto-sync
 /// off, or an empty index) the search waits for it, up to `SEARCH_REFRESH_TIMEOUT_MS`.
 pub async fn refresh_index_for_search(bundle: &AccountBundle) {
-    let key = bundle_key(bundle);
-    let skip_until = SEARCH_REFRESH_SKIP_UNTIL
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner)
-        .as_ref()
-        .and_then(|map| map.get(&key).copied())
-        .unwrap_or(0);
-    if now_millis() < skip_until {
+    let state = &bundle.search_refresh;
+    if now_millis() < state.skip_until.load(Ordering::SeqCst) {
         return;
     }
     let indexed = on_index(&bundle.index, |index| index.get_freshness())
         .await
         .is_ok_and(|status| status.stored_message_count > 0);
     if indexed && bundle.background_sync.keeps_index_fresh() {
-        if !SEARCH_REFRESH_IN_FLIGHT
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .get_or_insert_with(HashSet::new)
-            .insert(key)
-        {
+        if state.in_flight.swap(true, Ordering::SeqCst) {
             return;
         }
+        let in_flight = InFlight(state.clone());
         let (imap, index, slug) = (
             bundle.imap.clone(),
             bundle.index.clone(),
             bundle.account.slug.clone(),
         );
         tokio::spawn(async move {
+            let _in_flight = in_flight;
             run_search_refresh(
                 &imap,
                 &index,
-                key,
+                &_in_flight.0,
                 &slug,
                 SEARCH_REFRESH_BACKGROUND_TIMEOUT_MS,
             )
             .await;
-            if let Some(set) = SEARCH_REFRESH_IN_FLIGHT
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .as_mut()
-            {
-                set.remove(&key);
-            }
         });
         return;
     }
     run_search_refresh(
         &bundle.imap,
         &bundle.index,
-        key,
+        state,
         &bundle.account.slug,
         SEARCH_REFRESH_TIMEOUT_MS,
     )
@@ -183,7 +179,7 @@ pub async fn refresh_index_for_search(bundle: &AccountBundle) {
 async fn run_search_refresh(
     imap: &SimpleImapService,
     index: &Arc<LocalIndexService>,
-    key: usize,
+    state: &SearchRefreshState,
     slug: &str,
     timeout_ms: u64,
 ) {
@@ -202,11 +198,9 @@ async fn run_search_refresh(
         Ok(Err(error)) => error.to_string(),
         Err(_) => format!("refresh did not finish in {timeout_ms} ms"),
     };
-    SEARCH_REFRESH_SKIP_UNTIL
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner)
-        .get_or_insert_with(HashMap::new)
-        .insert(key, now_millis() + SEARCH_REFRESH_BACKOFF_MS);
+    state
+        .skip_until
+        .store(now_millis() + SEARCH_REFRESH_BACKOFF_MS, Ordering::SeqCst);
     logger().warn(
         "search_indexed_emails: refresh skipped, serving the local index",
         "MCPServer",
