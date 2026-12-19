@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.5.3](https://github.com/amodelaweb/proton-mail-mcp/compare/v1.5.2...v1.5.3) (2026-12-19)
+
+
+### 🐛 Bug Fixes
+
+* keep refresh state per account ([#71](https://github.com/amodelaweb/proton-mail-mcp/issues/71)) ([4760071](https://github.com/amodelaweb/proton-mail-mcp/commit/47600714233887cd98c19f6f06b80ea51a48977f))
+
 ## [1.5.2](https://github.com/amodelaweb/proton-mail-mcp/compare/v1.5.1...v1.5.2) (2026-12-19)
 
 
