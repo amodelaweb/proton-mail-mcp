@@ -598,3 +598,45 @@ async fn star_syncs_every_real_folder_not_the_views_and_picks_up_a_folder_create
             .contains(&"Folders/New".to_owned())
     );
 }
+
+/// A view (All Mail, Starred, Labels/*) holds messages a real folder indexes: its sync reads which message each UID
+/// is (the envelope), never a body (ADR-038).
+#[tokio::test]
+async fn a_view_is_synced_without_its_bodies() {
+    let mut folders = mailbox();
+    folders.push((
+        "All Mail".into(),
+        FakeFolder::new(30, vec![message(1), message(2)]).special("\\All"),
+    ));
+    folders.push(("Labels/Work".into(), FakeFolder::new(31, vec![message(1)])));
+    let bridge = bridge_with(folders).await;
+    let service = service(&bridge);
+    for folder in ["All Mail", "Labels/Work"] {
+        let collected = service
+            .collect_emails_for_index(SyncEmailsInput {
+                folder: Some(folder.into()),
+                full: true,
+                ..SyncEmailsInput::default()
+            })
+            .await
+            .unwrap();
+        assert!(
+            collected
+                .emails
+                .iter()
+                .all(|e| e.folder == folder && e.message_id.is_some()),
+            "{folder}: {:?}",
+            collected.emails
+        );
+    }
+    let fetches: Vec<String> = bridge
+        .commands()
+        .into_iter()
+        .filter(|c| c.contains("FETCH"))
+        .collect();
+    assert!(fetches.iter().all(|c| !c.contains("BODY")), "{fetches:?}");
+    assert!(
+        fetches.iter().any(|c| c.contains("ENVELOPE")),
+        "{fetches:?}"
+    );
+}

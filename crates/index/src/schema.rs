@@ -115,6 +115,15 @@ pub(crate) const SIDE_TABLES_SQL: &str = r"
         email_id TEXT PRIMARY KEY REFERENCES messages(email_id) ON DELETE CASCADE,
         body TEXT NOT NULL
       );
+      -- The views Bridge builds over real folders (All Mail, Starred, Labels/*): which message each view UID is, and
+      -- nothing more (ADR-038). A message is indexed once, from its real folder; its labels are on that row.
+      CREATE TABLE IF NOT EXISTS view_rows (
+        folder TEXT NOT NULL,
+        uid INTEGER NOT NULL,
+        message_id TEXT,
+        PRIMARY KEY (folder, uid)
+      ) WITHOUT ROWID;
+      CREATE INDEX IF NOT EXISTS idx_view_rows_message_id ON view_rows(message_id);
     ";
 
 /// The reply graph (ADR-009): one node per physical message (its copies in several folders are one node, keyed as
@@ -243,6 +252,16 @@ fn table_columns(db: &Connection, table: &str) -> rusqlite::Result<Vec<String>> 
 }
 
 /// Columns added after the first release; existing rows read back NULL (unknown), which a full re-sync backfills.
+/// `own` then the labels of `views` not already in it.
+pub(crate) fn merged_labels(mut own: Vec<String>, views: Vec<String>) -> Vec<String> {
+    for label in views {
+        if !own.contains(&label) {
+            own.push(label);
+        }
+    }
+    own
+}
+
 pub(crate) fn ensure_messages_columns(db: &Connection) -> rusqlite::Result<()> {
     let columns = table_columns(db, "messages")?;
     let has = |name: &str| columns.iter().any(|c| c == name);
@@ -259,6 +278,11 @@ pub(crate) fn ensure_messages_columns(db: &Connection) -> rusqlite::Result<()> {
     }
     if !has("delivered_to") {
         db.execute_batch("ALTER TABLE messages ADD COLUMN delivered_to TEXT")?;
+    }
+    if !has("view_labels_json") {
+        db.execute_batch(
+            "ALTER TABLE messages ADD COLUMN view_labels_json TEXT NOT NULL DEFAULT '[]'",
+        )?;
     }
     let sync_columns = table_columns(db, "sync_state")?;
     let has_sync = |name: &str| sync_columns.iter().any(|c| c == name);
@@ -333,7 +357,11 @@ pub(crate) fn row_to_email_summary(row: &Row<'_>) -> rusqlite::Result<EmailSumma
         has_attachments: row.get::<_, i64>("has_attachments")? != 0,
         attachments: json_array(text("attachments_json")?.as_deref()),
         attachment_text: text("attachment_text")?,
-        labels: json_array(text("labels_json")?.as_deref()),
+        // The sync's own labels, then the Labels/ views that hold the message (ADR-038).
+        labels: merged_labels(
+            json_array(text("labels_json")?.as_deref()),
+            json_array(text("view_labels_json")?.as_deref()),
+        ),
         is_automated: row.get::<_, Option<i64>>("is_automated")?.map(|v| v != 0),
         delivered_to: text("delivered_to")?,
     })

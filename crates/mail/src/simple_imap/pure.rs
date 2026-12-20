@@ -111,13 +111,7 @@ pub fn attachment_dir_name(email_id: &str) -> String {
 
 /// All Mail, Labels/* and Starred are views over mail that lives in a real folder; searching them as well scans
 /// the same messages several times.
-pub fn is_virtual_mail_view(path: &str, special_use: Option<&str>) -> bool {
-    path.starts_with("Labels/")
-        || path == "All Mail"
-        || special_use == Some("\\All")
-        || path == "Starred"
-        || special_use == Some("\\Flagged")
-}
+pub use pmb_core::helpers::is_virtual_mail_view;
 
 /// Every real folder of `folders`: not the All Mail / Labels / Starred views (all of them on a server without real
 /// ones), and none that cannot be opened.

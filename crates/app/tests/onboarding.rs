@@ -68,6 +68,9 @@ async fn bridge() -> FakeBridge {
 }
 
 const SERVER_TOTAL: u64 = 45 + 23 + 31 + 12 + 8 + 17;
+/// The messages of the real folders: Labels/Travel's 17 are INBOX's first 17 (the fake's Message-IDs follow the UID),
+/// kept as which message each label UID is, not as rows (ADR-038).
+const STORED_TOTAL: u64 = SERVER_TOTAL - 17;
 
 fn config(port: u16, dir: &TempDir) -> ProtonMailConfig {
     let env: HashMap<String, String> = build_wizard_env(
@@ -138,7 +141,7 @@ async fn progress_only_moves_forward_and_reaches_every_message() {
 
     // Everything is in the index, and the cheap estimate the tools use agrees it is done.
     let status = index.get_status().unwrap();
-    assert_eq!(status.stored_message_count, SERVER_TOTAL);
+    assert_eq!(status.stored_message_count, STORED_TOTAL);
     assert!(status.history.iter().all(|h| h.history_complete));
     let folders = imap.get_folders(true).await.unwrap();
     let checkpoints = index.get_sync_checkpoint_map().unwrap();
@@ -207,7 +210,13 @@ async fn an_interrupted_index_resumes_without_fetching_finished_folders_again() 
     );
     let inbox_floor = checkpoints["INBOX"].backfilled_to_uid.unwrap();
     assert!(inbox_floor > 1, "INBOX is still incomplete");
-    let partial = index.get_status().unwrap().stored_message_count;
+    let partial: u64 = index
+        .get_status()
+        .unwrap()
+        .history
+        .iter()
+        .map(|h| h.indexed_messages)
+        .sum();
     assert!(partial > 0 && partial < SERVER_TOTAL);
     let folders = imap.get_folders(true).await.unwrap();
     let estimate = first_index_estimate(&folders, &checkpoints).unwrap();
@@ -257,7 +266,7 @@ async fn an_interrupted_index_resumes_without_fetching_finished_folders_again() 
     }
     assert_eq!(
         index.get_status().unwrap().stored_message_count,
-        SERVER_TOTAL
+        STORED_TOTAL
     );
 }
 
@@ -284,16 +293,16 @@ async fn without_a_terminal_progress_is_plain_lines_then_a_summary() {
     assert!(text.contains("[index] Labels/Travel complete: 17 messages"));
     // Every message gets its metadata in the same run.
     let (enriched, total) = outcome.state.metadata.unwrap();
-    assert_eq!((enriched, total), (SERVER_TOTAL, SERVER_TOTAL));
+    assert_eq!((enriched, total), (STORED_TOTAL, STORED_TOTAL));
     assert!(
-        text.contains("[index] Index complete | metadata 136/136 messages"),
+        text.contains("[index] Index complete | metadata 119/119 messages"),
         "{text}"
     );
 
     let summary = onboarding::summary(&outcome, elapsed);
     assert!(summary.contains("- Folders: 7 (7 complete)"), "{summary}");
     assert!(summary.contains("- Messages indexed: 136 of 136 (100.0%)"));
-    assert!(summary.contains("- Metadata: 136/136 messages enriched"));
+    assert!(summary.contains("- Metadata: 119/119 messages enriched"));
     assert!(summary.contains("- Your whole mailbox is indexed."));
     assert!(!summary.contains("Failed"));
 }
@@ -340,7 +349,7 @@ async fn a_server_holding_the_sync_lease_finishes_the_first_index_on_its_own() {
     }
     assert_eq!(
         index.get_status().unwrap().stored_message_count,
-        SERVER_TOTAL
+        STORED_TOTAL
     );
 }
 
