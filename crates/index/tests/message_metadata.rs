@@ -489,3 +489,32 @@ fn background_enrichment_finds_what_lacks_current_metadata() {
         .unwrap();
     assert_eq!(count, 0);
 }
+
+/// What an attachment says (its extracted text) finds its message by word, as the body does (ADR-039).
+#[test]
+fn a_word_in_an_attachment_finds_its_message() {
+    let dir = temp_dir();
+    let index = indexed(dir.path());
+    let by_word = |index: &LocalIndexService, word: &str| {
+        found(
+            index,
+            MetadataFilters {
+                body_text: Some(word.into()),
+                ..MetadataFilters::default()
+            },
+        )
+    };
+    // order()'s invoice.pdf says "Invoice A-55821"; its body does not.
+    assert_eq!(by_word(&index, "A-55821"), ["INBOX::1"]);
+    index.close();
+    // An index from before: content rows without attachment text. They are rebuilt once on open.
+    let db = raw(dir.path());
+    db.execute_batch(
+        "DELETE FROM message_content_fts; DELETE FROM metadata WHERE key = 'contentFtsVersion';",
+    )
+    .unwrap();
+    drop(db);
+    let index = service(dir.path());
+    assert_eq!(by_word(&index, "A-55821"), ["INBOX::1"]);
+    index.close();
+}

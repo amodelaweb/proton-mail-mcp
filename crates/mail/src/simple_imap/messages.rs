@@ -542,6 +542,15 @@ pub(crate) fn to_summary(
     }
 }
 
+/// What the local store keeps of a parsed message (ADR-039).
+pub fn stored_body_of(parsed: &ParsedMail) -> pmb_core::types::StoredBody {
+    pmb_core::types::StoredBody {
+        text: body_text(parsed),
+        html: parsed.html.clone(),
+        headers: parsed.headers.clone(),
+    }
+}
+
 pub(crate) fn parse_source(source: &[u8]) -> ParsedMail {
     ParsedMail::parse(source).unwrap_or_default()
 }
@@ -3418,11 +3427,7 @@ impl SimpleImapService {
                 let parsed = parse_source(source);
                 enriched = enrich_summary_from_parsed(enriched, &parsed, include_attachment_text);
                 index_text = self.index_body_text(&parsed);
-                stored_body = Some(Box::new(pmb_core::types::StoredBody {
-                    text: body_text(&parsed),
-                    html: parsed.html.clone(),
-                    headers: parsed.headers.clone(),
-                }));
+                stored_body = Some(Box::new(stored_body_of(&parsed)));
                 if index_documents
                     && let Some(document) = self.extract_document_search_text(&parsed).await
                 {

@@ -277,6 +277,7 @@ async fn a_spent_time_budget_stops_the_run_and_leaves_the_rest_pending() {
         report,
         EnrichReport {
             enriched: 0,
+            stored: 0,
             stopped_early: true
         }
     );
@@ -358,5 +359,37 @@ async fn a_read_during_a_slow_enrichment_batch_is_not_delayed_by_it() {
             .any(|c| c.contains("UID FETCH 1,2 (UID BODY.PEEK[])")),
         "the delayed batch was the one enrichment sent: {:?}",
         setup._bridge.commands()
+    );
+}
+
+/// Messages indexed before the local store (ADR-039) get their content from the background run, newest first; one
+/// gone from the server is marked so it is not asked for again.
+#[tokio::test]
+async fn the_background_run_stores_the_content_of_messages_indexed_before_the_store() {
+    let setup = Setup::synced(vec![plain(1), plain(2), plain(3)]).await;
+    let id = |uid: u32| pmb_core::helpers::create_email_id("INBOX", uid, Some("7"));
+    // The index as an older version left it: no stored content. UID 3 has since gone from the server.
+    rusqlite::Connection::open(setup.index.db_path())
+        .unwrap()
+        .execute_batch("DELETE FROM message_store")
+        .unwrap();
+    setup._bridge.state().folders[0]
+        .1
+        .messages
+        .retain(|m| m.uid != 3);
+    assert!(setup.index.get_stored_email(&id(1)).unwrap().is_none());
+    assert_eq!(setup.index.list_store_pending(10).unwrap().len(), 3);
+
+    let report = setup.run(budget(10)).await;
+    assert_eq!(report.stored, 2, "{report:?}");
+    for uid in [1, 2] {
+        let (summary, body, _) = setup.index.get_stored_email(&id(uid)).unwrap().unwrap();
+        assert_eq!(summary.uid, uid);
+        assert!(body.text.unwrap().contains(&format!("Body of mail {uid}")));
+    }
+    assert!(setup.index.get_stored_email(&id(3)).unwrap().is_none());
+    assert!(
+        setup.index.list_store_pending(10).unwrap().is_empty(),
+        "nothing asked for twice"
     );
 }

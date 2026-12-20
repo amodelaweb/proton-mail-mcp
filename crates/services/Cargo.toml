@@ -28,5 +28,6 @@ unicode-normalization = "0.1"
 
 [dev-dependencies]
 tempfile.workspace = true
+rusqlite.workspace = true
 cpu-time = "1"
 pmb-mail = { workspace = true, features = ["testing"] }

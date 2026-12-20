@@ -13,7 +13,7 @@ use pmb_core::logger::logger;
 use pmb_core::types::{EmailDetail, HtmlBody};
 use pmb_index::{AttachmentDetail, LocalIndexService, MessageMetadata, PendingMetadata};
 use pmb_mail::SimpleImapService;
-use pmb_mail::simple_imap::{AttachmentFacts, ParsedMail};
+use pmb_mail::simple_imap::{AttachmentFacts, ParsedMail, stored_body_of};
 use serde_json::{Value, json};
 
 const SOURCE: &str = "Enricher";
@@ -48,6 +48,8 @@ impl Default for Budget {
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct EnrichReport {
     pub enriched: usize,
+    /// Messages indexed before the local store whose content was read and stored (ADR-039).
+    pub stored: usize,
     /// Stopped by the time budget or an IMAP failure, with pending messages left.
     pub stopped_early: bool,
 }
@@ -141,7 +143,84 @@ impl Enricher {
                 }
             }
         }
+        self.backfill_store(budget, deadline, &mut report).await?;
         Ok(report)
+    }
+
+    /// With the time the metadata left, the content of messages indexed before the local store (ADR-039), newest
+    /// first, on the background connection: a later read of them needs no Bridge. One that cannot be stored (too
+    /// large, gone) is marked, so it is not asked for again.
+    async fn backfill_store(
+        &self,
+        budget: Budget,
+        deadline: Instant,
+        report: &mut EnrichReport,
+    ) -> Result<(), String> {
+        let index = Arc::clone(&self.index);
+        let pending =
+            tokio::task::spawn_blocking(move || index.list_store_pending(budget.max_messages))
+                .await
+                .map_err(other)?
+                .map_err(other)?;
+        let mut folders: Vec<(String, Vec<PendingMetadata>)> = Vec::new();
+        for message in pending {
+            match folders.iter_mut().find(|(f, _)| *f == message.folder) {
+                Some((_, list)) => list.push(message),
+                None => folders.push((message.folder.clone(), vec![message])),
+            }
+        }
+        for (folder, messages) in &folders {
+            for chunk in messages.chunks(budget.batch.max(1)) {
+                if Instant::now() >= deadline {
+                    report.stopped_early = true;
+                    return Ok(());
+                }
+                let uids: Vec<u32> = chunk.iter().map(|m| m.uid).collect();
+                let fetched = match self
+                    .imap
+                    .fetch_sources(folder, &uids, budget.max_source_bytes)
+                    .await
+                {
+                    Ok(fetched) => fetched,
+                    Err(error) => {
+                        logger().warn(
+                            "Content backfill fetch failed",
+                            SOURCE,
+                            Some(json!({ "folder": folder, "error": error.to_string() })),
+                        );
+                        report.stopped_early = true;
+                        return Ok(());
+                    }
+                };
+                let mut by_uid: HashMap<u32, _> = fetched.into_iter().map(|f| (f.uid, f)).collect();
+                let records: Vec<(String, Option<pmb_core::types::StoredBody>)> = chunk
+                    .iter()
+                    .map(|message| {
+                        let stored = by_uid
+                            .remove(&message.uid)
+                            .filter(|fetched| !fetched.truncated)
+                            .and_then(|fetched| ParsedMail::parse(&fetched.source))
+                            .map(|parsed| stored_body_of(&parsed));
+                        (message.email_id.clone(), stored)
+                    })
+                    .collect();
+                report.stored += records
+                    .iter()
+                    .filter(|(_, stored)| stored.is_some())
+                    .count();
+                let index = Arc::clone(&self.index);
+                tokio::task::spawn_blocking(move || {
+                    for (email_id, stored) in &records {
+                        index.record_stored_body(email_id, stored.as_ref())?;
+                    }
+                    Ok::<_, pmb_index::IndexError>(())
+                })
+                .await
+                .map_err(other)?
+                .map_err(other)?;
+            }
+        }
+        Ok(())
     }
 
     async fn metadata_of(&self, source: &[u8], headers_only: bool) -> MessageMetadata {

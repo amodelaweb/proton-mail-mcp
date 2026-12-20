@@ -567,13 +567,9 @@ fn write_content(db: &Connection, email_id: &str, stored: &StoredBody) -> rusqli
         "text": stored.text, "html": stored.html, "headers": stored.headers,
     }))
     .unwrap_or_default();
-    if json.is_empty() || json.len() > MAX_STORED_CONTENT_BYTES {
-        db.prepare_cached("DELETE FROM message_store WHERE email_id = ?")?
-            .execute([email_id])?;
-        return Ok(());
-    }
     let mut compressed = Vec::new();
-    {
+    // Too large: an empty row says so, and the backfill does not try it again; a read goes to Bridge.
+    if !json.is_empty() && json.len() <= MAX_STORED_CONTENT_BYTES {
         // Quality 5: a tenth of the time of the densest setting for most of its size (ADR-039).
         let mut writer = brotli::CompressorWriter::new(&mut compressed, 4096, 5, 22);
         let _ = std::io::Write::write_all(&mut writer, &json);
@@ -591,6 +587,7 @@ fn read_stored_body(db: &Connection, email_id: &str) -> rusqlite::Result<Option<
         .prepare_cached("SELECT content FROM message_store WHERE email_id = ?")?
         .query_row([email_id], |row| row.get(0))
         .optional()?
+        .filter(|content: &Vec<u8>| !content.is_empty())
     else {
         return Ok(None);
     };
@@ -964,6 +961,11 @@ impl LocalIndexService {
             rebuild_content_fts(&db)?;
         }
         self.rebuild_fts_if_needed(&db)?;
+        // The content rows carry attachment text since ADR-039: rebuilt once.
+        if get_metadata(&db, "contentFtsVersion")?.as_deref() != Some("2") {
+            rebuild_content_fts(&db)?;
+            set_metadata(&db, "contentFtsVersion", "2")?;
+        }
         self.reset_index_if_body_chars_changed(&db)?;
         self.move_view_rows(&db)?;
         db.execute_batch(TOUCH_SQL)?;
@@ -1361,6 +1363,47 @@ impl LocalIndexService {
 
     /// Up to `limit` messages, newest first, whose metadata was never recorded with a version or was recorded by a
     /// version below `version`.
+    /// Up to `limit` messages, newest first, whose content the local store has no row for (indexed before ADR-039):
+    /// what the background backfill reads from Bridge.
+    pub fn list_store_pending(&self, limit: usize) -> Result<Vec<PendingMetadata>> {
+        self.with_read_session(|s| {
+            Ok(s.db
+                .prepare_cached(
+                    "SELECT m.email_id, m.folder, m.uid FROM messages m
+                     WHERE NOT EXISTS (SELECT 1 FROM message_store s WHERE s.email_id = m.email_id)
+                     ORDER BY COALESCE(m.internal_date, m.date) DESC, m.uid DESC LIMIT ?",
+                )?
+                .query_map([i64::try_from(limit).unwrap_or(i64::MAX)], |row| {
+                    Ok(PendingMetadata {
+                        email_id: row.get(0)?,
+                        folder: row.get(1)?,
+                        uid: u32::try_from(row.get::<_, i64>(2)?).unwrap_or(0),
+                    })
+                })?
+                .collect::<rusqlite::Result<_>>()?)
+        })
+    }
+
+    /// Stores a message's content (`None`: it cannot be, and is not tried again). False when it is not indexed.
+    pub fn record_stored_body(&self, email_id: &str, stored: Option<&StoredBody>) -> Result<bool> {
+        self.with_session(|s| {
+            if !s.is_indexed(email_id)? {
+                return Ok(false);
+            }
+            match stored {
+                Some(stored) => write_content(s.db, email_id, stored)?,
+                None => {
+                    s.db.prepare_cached(
+                        "INSERT INTO message_store (email_id, content) VALUES (?, x'')
+                         ON CONFLICT(email_id) DO NOTHING",
+                    )?
+                    .execute([email_id])?;
+                }
+            }
+            Ok(true)
+        })
+    }
+
     pub fn list_metadata_pending(
         &self,
         version: u32,
