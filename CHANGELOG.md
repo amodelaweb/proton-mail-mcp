@@ -1,5 +1,17 @@
 # Changelog
 
+## [1.5.5](https://github.com/amodelaweb/proton-mail-mcp/compare/v1.5.4...v1.5.5) (2026-12-20)
+
+
+### 🐛 Bug Fixes
+
+* hand over the file when PDF text fails ([#76](https://github.com/amodelaweb/proton-mail-mcp/issues/76)) ([d974483](https://github.com/amodelaweb/proton-mail-mcp/commit/d974483e79eff9f12f518a954a83a1d579339d75))
+
+
+### 📚 Documentation
+
+* add the mcpservers.org badge ([#75](https://github.com/amodelaweb/proton-mail-mcp/issues/75)) ([813fe11](https://github.com/amodelaweb/proton-mail-mcp/commit/813fe116714504304012b65160b93f71e7e2fe18))
+
 ## [1.5.4](https://github.com/amodelaweb/proton-mail-mcp/compare/v1.5.3...v1.5.4) (2026-12-20)
 
 
