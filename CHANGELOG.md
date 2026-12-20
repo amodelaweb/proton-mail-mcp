@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.7.1](https://github.com/amodelaweb/proton-mail-mcp/compare/v1.7.0...v1.7.1) (2026-12-20)
+
+
+### ⚡ Performance
+
+* keep backfilling while the mailbox is idle ([#88](https://github.com/amodelaweb/proton-mail-mcp/issues/88)) ([dcde3b9](https://github.com/amodelaweb/proton-mail-mcp/commit/dcde3b92763bb879ce28711c21f9efbe9845e296))
+
 ## [1.7.0](https://github.com/amodelaweb/proton-mail-mcp/compare/v1.6.0...v1.7.0) (2026-12-20)
 
 
