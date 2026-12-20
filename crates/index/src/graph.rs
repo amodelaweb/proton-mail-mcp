@@ -8,16 +8,19 @@ use indexmap::IndexSet;
 use pmb_core::helpers::{
     extract_message_id_list, is_outgoing_message, lower_case_address, normalize_message_id,
 };
-use pmb_core::types::{EmailSummary, FolderInfo};
+use pmb_core::types::{EmailSummary, FolderInfo, MailboxMessage, PendingOn};
 use rusqlite::{Connection, OptionalExtension, params, params_from_iter};
 use serde::Serialize;
 
 use crate::query::{js_time, non_empty};
 use crate::schema::row_to_email_summary;
-use crate::threads::{assign_resolved_thread_keys, build_mailbox_messages, canonical_message_key};
+use crate::threads::{
+    assign_resolved_thread_keys, build_mailbox_messages, canonical_message_key, group_threads,
+    thread_stat,
+};
 
 /// Bump when what the graph stores changes: the next open rebuilds it.
-pub(crate) const GRAPH_VERSION: &str = "1";
+pub(crate) const GRAPH_VERSION: &str = "2";
 
 /// Records which messages rows a write touched, for this connection only.
 // No OR IGNORE in the trigger bodies: an outer statement's conflict clause (an upsert's) would override it.
@@ -130,6 +133,7 @@ fn write_nodes(
 ) -> rusqlite::Result<()> {
     let resolved =
         assign_resolved_thread_keys(build_mailbox_messages(messages, folders), owner, None);
+    write_stats(db, &resolved, owner)?;
     let in_set: HashSet<&str> = resolved.iter().map(|m| m.canonical_id.as_str()).collect();
     let mut stored = db.prepare_cached("SELECT 1 FROM thread_nodes WHERE canonical_id = ?")?;
     let mut parents = Vec::with_capacity(resolved.len());
@@ -192,6 +196,38 @@ fn write_nodes(
     Ok(())
 }
 
+/// The ranking stats of the whole threads in `resolved` (`thread_stats`), as `thread_stat` gives them.
+fn write_stats(
+    db: &Connection,
+    resolved: &[MailboxMessage],
+    owner: Option<&str>,
+) -> rusqlite::Result<()> {
+    let mut insert = db.prepare_cached(
+        "INSERT OR REPLACE INTO thread_stats (thread_key, latest_date, unread_count, pending_on, is_starred,
+           has_attachments) VALUES (?, ?, ?, ?, ?, ?)",
+    )?;
+    for thread in group_threads(resolved.to_vec()) {
+        let stat = thread_stat(&thread, owner);
+        insert.execute(params![
+            stat.key,
+            stat.latest_date,
+            stat.unread_count as i64,
+            pending_on_name(stat.pending_on),
+            i64::from(stat.is_starred),
+            i64::from(stat.has_attachments),
+        ])?;
+    }
+    Ok(())
+}
+
+pub(crate) fn pending_on_name(pending_on: PendingOn) -> &'static str {
+    match pending_on {
+        PendingOn::You => "you",
+        PendingOn::Them => "them",
+        PendingOn::Unknown => "unknown",
+    }
+}
+
 /// Messages per step of a full rebuild, and per step of a large update: what the graph holds in memory at once is
 /// the threads of one step, never the whole index (ADR-034).
 const GRAPH_WINDOW: usize = 2_000;
@@ -212,7 +248,7 @@ fn rebuild_graph_in(
     window: usize,
 ) -> rusqlite::Result<()> {
     db.execute_batch(
-        "DELETE FROM thread_nodes; DELETE FROM thread_members; DELETE FROM thread_refs; DELETE FROM temp.touched_messages;",
+        "DELETE FROM thread_nodes; DELETE FROM thread_members; DELETE FROM thread_refs; DELETE FROM thread_stats; DELETE FROM temp.touched_messages;",
     )?;
     let mut after = i64::MIN;
     loop {
@@ -294,6 +330,11 @@ fn update_threads(
         &named,
     )?);
     let keys: Vec<String> = keys.into_iter().collect();
+    execute_in(
+        db,
+        "DELETE FROM thread_stats WHERE thread_key IN ({})",
+        &keys,
+    )?;
     let mut remove: IndexSet<String> = strings_in(
         db,
         "SELECT canonical_id FROM thread_nodes WHERE thread_key IN ({})",
