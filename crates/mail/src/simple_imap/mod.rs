@@ -279,6 +279,14 @@ pub struct CallPhases {
     pub started: Option<Instant>,
     /// When the tool's own work started, after any approval asked of the person: what a send's budget measures from.
     pub work_started: std::sync::OnceLock<Instant>,
+    /// Waiting for the local index's connection (a write holding it).
+    pub index_wait_ms: AtomicU64,
+    /// Local index work once it has its connection: queries, and writes a call makes.
+    pub index_ms: AtomicU64,
+    /// Checking that the index covers the folders a search needs.
+    pub coverage_ms: AtomicU64,
+    /// A refresh of the index run before a search.
+    pub refresh_ms: AtomicU64,
 }
 
 impl CallPhases {
@@ -290,7 +298,9 @@ impl CallPhases {
             + get(&self.connect_ms)
             + get(&self.select_ms)
             + get(&self.fetch_ms)
-            + get(&self.labels_ms);
+            + get(&self.labels_ms)
+            + get(&self.index_wait_ms)
+            + get(&self.index_ms);
         let total = total.as_millis() as u64;
         json!({
             "ms": total,
@@ -300,6 +310,11 @@ impl CallPhases {
             "selectMs": get(&self.select_ms),
             "fetchMs": get(&self.fetch_ms),
             "labelsMs": get(&self.labels_ms),
+            "indexWaitMs": get(&self.index_wait_ms),
+            "indexMs": get(&self.index_ms),
+            // Spans that contain the phases above (IMAP or index time inside them), so not added to `counted`.
+            "coverageMs": get(&self.coverage_ms),
+            "refreshMs": get(&self.refresh_ms),
             "otherMs": total.saturating_sub(counted),
             "readRetries": get(&self.retries),
         })
@@ -353,13 +368,13 @@ pub(crate) fn note_retry() {
 
 /// Times one phase of the current call until dropped, so a step that is given up on (its future dropped by a
 /// timeout) still counts the time it took.
-pub(crate) struct PhaseTimer {
+pub struct PhaseTimer {
     phase: fn(&CallPhases) -> &AtomicU64,
     started: Instant,
 }
 
 impl PhaseTimer {
-    pub(crate) fn start(phase: fn(&CallPhases) -> &AtomicU64) -> Self {
+    pub fn start(phase: fn(&CallPhases) -> &AtomicU64) -> Self {
         Self {
             phase,
             started: Instant::now(),
@@ -374,7 +389,7 @@ impl Drop for PhaseTimer {
 }
 
 /// Adds `elapsed` to one phase of the current call, if anyone is collecting.
-pub(crate) fn note_phase(phase: fn(&CallPhases) -> &AtomicU64, elapsed: Duration) {
+pub fn note_phase(phase: fn(&CallPhases) -> &AtomicU64, elapsed: Duration) {
     let _ = CALL_PHASES.try_with(|phases| {
         phase(phases).fetch_add(elapsed.as_millis() as u64, Ordering::Relaxed);
     });

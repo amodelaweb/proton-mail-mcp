@@ -119,6 +119,25 @@ pub fn is_virtual_mail_view(path: &str, special_use: Option<&str>) -> bool {
         || special_use == Some("\\Flagged")
 }
 
+/// Every real folder of `folders`: not the All Mail / Labels / Starred views (all of them on a server without real
+/// ones), and none that cannot be opened.
+pub fn real_folder_paths(folders: &[FolderInfo]) -> Vec<String> {
+    let selectable: Vec<&FolderInfo> = folders
+        .iter()
+        .filter(|f| !f.flags.iter().any(|flag| flag == "\\Noselect"))
+        .collect();
+    let real: Vec<String> = selectable
+        .iter()
+        .filter(|f| !is_virtual_mail_view(&f.path, f.special_use.as_deref()))
+        .map(|f| f.path.clone())
+        .collect();
+    if real.is_empty() {
+        selectable.into_iter().map(|f| f.path.clone()).collect()
+    } else {
+        real
+    }
+}
+
 pub const BULK_MATCH_FIELDS: [&str; 9] = [
     "from",
     "subject",

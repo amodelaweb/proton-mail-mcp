@@ -1392,3 +1392,102 @@ async fn a_folder_bridge_opens_too_slowly_is_not_reported_as_a_connection_failur
     assert!(!read.text.contains("Could not connect"), "{}", read.text);
     assert!(read.text.contains("Archive"), "{}", read.text);
 }
+
+/// A search answers from the index while the background sync writes a large batch to it: reads have connections of
+/// their own and never wait for a write.
+#[tokio::test(flavor = "multi_thread")]
+async fn searches_answer_while_a_large_index_write_runs() {
+    let mut folders = inbox_and_sent(vec![dated(1, "Booking reminder", 9)]);
+    folders.push((
+        "Folders/Travel".into(),
+        pmb_mail::testing::fake_bridge::FakeFolder::new(3, vec![dated(2, "Booking receipt", 10)]),
+    ));
+    let bridge = common::bridge("owner@example.com", folders).await;
+    let dir = tempfile::tempdir().unwrap();
+    let mut config = common::config(
+        vec![common::account(
+            "owner@example.com",
+            bridge.port,
+            &dir.path().display().to_string(),
+        )],
+        common::runtime(),
+    );
+    config.auto_sync = true;
+    config.runtime.auto_sync_folder = Some("*".into());
+    config.runtime.auto_sync_full = true;
+    config.runtime.startup_sync = false;
+    config.runtime.idle_watch_enabled = false;
+    let dispatcher = pmb_tools::Dispatcher::new(config).unwrap();
+    dispatcher.start_background_work();
+    let ran = common::call(&dispatcher, "run_background_sync", json!({})).await;
+    assert!(!ran.error, "{}", ran.text);
+
+    // A write that holds the index for seconds: 20,000 messages in one snapshot.
+    let index = dispatcher.context().accounts.primary().index.clone();
+    let (started, done) = (
+        std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
+        std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
+    );
+    let writer = {
+        let (started, done) = (started.clone(), done.clone());
+        std::thread::spawn(move || {
+            let emails = (1..=20_000u32)
+                .map(|uid| pmb_core::types::EmailSummary {
+                    id: format!("Folders/Bulk::{uid}"),
+                    folder: "Folders/Bulk".into(),
+                    uid,
+                    subject: format!("Newsletter {uid}"),
+                    preview: Some("Lorem ipsum dolor sit amet ".repeat(8)),
+                    date: Some("2026-03-01T10:00:00.000Z".into()),
+                    ..pmb_core::types::EmailSummary::default()
+                })
+                .collect();
+            started.store(true, std::sync::atomic::Ordering::SeqCst);
+            index
+                .record_snapshot(&pmb_index::SnapshotInput {
+                    folders: Vec::new(),
+                    folder_list_complete: false,
+                    emails,
+                    synced_at: pmb_core::js::now_iso(),
+                    folder_stats: Vec::new(),
+                })
+                .unwrap();
+            done.store(true, std::sync::atomic::Ordering::SeqCst);
+        })
+    };
+    while !started.load(std::sync::atomic::Ordering::SeqCst) {
+        tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+    }
+    // The writer has the index from here.
+    tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+
+    let live = common::call(
+        &dispatcher,
+        "search_emails",
+        json!({ "subject": "booking" }),
+    )
+    .await
+    .json
+    .unwrap();
+    let indexed = common::call(
+        &dispatcher,
+        "search_indexed_emails",
+        json!({ "query": "booking" }),
+    )
+    .await
+    .json
+    .unwrap();
+    let answered_during_the_write = !done.load(std::sync::atomic::Ordering::SeqCst);
+    writer.join().unwrap();
+    assert_eq!(live["source"], "index", "{live}");
+    assert_eq!(subjects(&live), ["Booking receipt", "Booking reminder"]);
+    assert_eq!(
+        indexed["emails"].as_array().map(Vec::len),
+        Some(2),
+        "{indexed}"
+    );
+    assert!(
+        answered_during_the_write,
+        "the searches waited for the write to finish"
+    );
+}

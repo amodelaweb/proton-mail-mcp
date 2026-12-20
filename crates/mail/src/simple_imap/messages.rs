@@ -825,22 +825,7 @@ impl SimpleImapService {
 
     /// Every real folder: not the All Mail / Labels / Starred views (all of them on a server without real ones).
     async fn real_folders(&self) -> Result<Vec<String>> {
-        let selectable: Vec<FolderInfo> = self
-            .get_folder_structure()
-            .await?
-            .into_iter()
-            .filter(|f| !f.flags.iter().any(|flag| flag == "\\Noselect"))
-            .collect();
-        let real: Vec<String> = selectable
-            .iter()
-            .filter(|f| !is_virtual_mail_view(&f.path, f.special_use.as_deref()))
-            .map(|f| f.path.clone())
-            .collect();
-        Ok(if real.is_empty() {
-            selectable.into_iter().map(|f| f.path).collect()
-        } else {
-            real
-        })
+        Ok(real_folder_paths(&self.get_folder_structure().await?))
     }
 
     pub(crate) async fn resolve_special_folder(

@@ -10,7 +10,7 @@ use pmb_core::logger::logger;
 use pmb_core::types::{EmailSummary, LocalIndexStatus, SearchEmailsInput};
 use pmb_index::{LocalIndexService, SnapshotInput};
 use pmb_mail::SimpleImapService;
-use pmb_mail::simple_imap::{CollectResult, SyncEmailsInput};
+use pmb_mail::simple_imap::{CollectResult, PhaseTimer, SyncEmailsInput, note_phase};
 use serde_json::json;
 use std::sync::Arc;
 
@@ -24,10 +24,17 @@ pub async fn on_index<T: Send + 'static>(
     work: impl FnOnce(&LocalIndexService) -> Result<T, pmb_index::IndexError> + Send + 'static,
 ) -> ToolResult<T> {
     let index = index.clone();
-    tokio::task::spawn_blocking(move || work(&index))
-        .await
-        .map_err(|error| ToolError::message(error.to_string()))?
-        .map_err(ToolError::from)
+    let (result, wait, took) = tokio::task::spawn_blocking(move || {
+        pmb_index::take_lock_wait();
+        let started = std::time::Instant::now();
+        let result = work(&index);
+        (result, pmb_index::take_lock_wait(), started.elapsed())
+    })
+    .await
+    .map_err(|error| ToolError::message(error.to_string()))?;
+    note_phase(|p| &p.index_wait_ms, wait);
+    note_phase(|p| &p.index_ms, took.saturating_sub(wait));
+    result.map_err(ToolError::from)
 }
 
 #[derive(Debug, Default, Clone)]
@@ -135,6 +142,7 @@ impl Drop for InFlight {
 /// search is served at once and the refresh runs in the background, one per account at a time. Otherwise (auto-sync
 /// off, or an empty index) the search waits for it, up to `SEARCH_REFRESH_TIMEOUT_MS`.
 pub async fn refresh_index_for_search(bundle: &AccountBundle) {
+    let _timer = PhaseTimer::start(|p| &p.refresh_ms);
     let state = &bundle.search_refresh;
     if now_millis() < state.skip_until.load(Ordering::SeqCst) {
         return;
