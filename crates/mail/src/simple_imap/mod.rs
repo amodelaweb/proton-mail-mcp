@@ -115,6 +115,8 @@ struct State {
     consecutive_fast_idle_returns: u32,
     identity_checked: bool,
     last_flag_sweep_at: HashMap<String, i64>,
+    /// How long each folder's last SELECT or EXAMINE took (ms), or the bound it ran past: a read allows twice that.
+    open_ms: HashMap<String, u64>,
 }
 
 type IdleWatch = watch::Receiver<Option<Result<IdleResult>>>;
@@ -140,6 +142,8 @@ pub struct SimpleImapService {
     /// Wakes the background warm-up (a folder is not read whole).
     label_fill_wanted: Arc<Notify>,
     label_source: StdMutex<Option<Arc<dyn LabelSource>>>,
+    /// Where a view id's copy in a real folder is found (the index, in the server): ADR-032.
+    copy_source: StdMutex<Option<Arc<dyn CopySource>>>,
     /// How long a search of every folder may run (`SEARCH_ALL_FOLDERS_BUDGET_MS`).
     pub(crate) search_budget: Duration,
     /// Testing: replaces a MOVE's own bound (`BULK_ITEM_TIMEOUT_MS`, `BULK_BATCH_TIMEOUT_MS`).
@@ -341,6 +345,13 @@ pub(crate) fn note_phase(phase: fn(&CallPhases) -> &AtomicU64, elapsed: Duration
     });
 }
 
+/// Finds the copy of a message in a real folder for a read of a view id (All Mail, Starred, Labels/*), so the read
+/// opens that folder, not the view Bridge builds from every message it covers (ADR-032).
+pub trait CopySource: Send + Sync {
+    /// The id of `view_id`'s copy in a real folder, by its Message-ID when known.
+    fn real_copy(&self, view_id: &str, message_id: Option<&str>) -> Option<String>;
+}
+
 pub(crate) struct PendingGuard<'a>(&'a AtomicUsize);
 
 impl Drop for PendingGuard<'_> {
@@ -428,6 +439,7 @@ impl SimpleImapService {
             label_warmup_started: AtomicBool::new(false),
             label_fill_wanted: Arc::new(Notify::new()),
             label_source: StdMutex::new(None),
+            copy_source: StdMutex::new(None),
             search_budget: Duration::from_millis(SEARCH_ALL_FOLDERS_BUDGET_MS),
             move_timeout: None,
             keepalive: Duration::from_millis(KEEPALIVE_MS),
@@ -725,12 +737,22 @@ impl SimpleImapService {
         folder: &str,
         read_only: bool,
     ) -> Result<()> {
+        let started = Instant::now();
         // INFALLIBLE: the caller connected it.
         let first = guard
             .as_mut()
             .expect("connected")
             .open_mailbox(folder, read_only)
             .await;
+        // A folder left open by an earlier call costs nothing; one opened now says how long the folder takes.
+        if first.is_ok()
+            && let Some(selected) = guard.as_ref().and_then(|c| c.selected.as_ref())
+            && !selected.reused
+        {
+            self.state()
+                .open_ms
+                .insert(folder.to_owned(), started.elapsed().as_millis() as u64);
+        }
         match first {
             Ok(()) => {}
             // Bridge closes a connection whose open folder another client deleted; nothing was sent for this call
@@ -748,6 +770,27 @@ impl SimpleImapService {
             Err(error) => return Err(error),
         }
         Ok(())
+    }
+
+    /// How long a read allows for getting a connection and opening `folder` (ADR-032): twice its last opening plus
+    /// READ_HANG_MS for the connection, between READ_HANG_MS and READ_OPEN_MAX_MS. A view never opened yet (All Mail,
+    /// Starred, Labels/*: Bridge builds it from every message it covers) gets the most.
+    pub(crate) fn read_open_bound(&self, folder: &str) -> Duration {
+        let known = self.state().open_ms.get(folder).copied();
+        let ms = match known {
+            Some(last) => (2 * last + READ_HANG_MS).clamp(READ_HANG_MS, READ_OPEN_MAX_MS),
+            None if is_virtual_mail_view(folder, None) => READ_OPEN_MAX_MS,
+            None => READ_HANG_MS,
+        };
+        Duration::from_millis(ms)
+    }
+
+    /// A read gave up opening `folder` after `bound`: the folder takes at least that long, so the next try allows
+    /// twice it.
+    pub(crate) fn note_slow_open(&self, folder: &str, bound: Duration) {
+        let mut state = self.state();
+        let entry = state.open_ms.entry(folder.to_owned()).or_insert(0);
+        *entry = (*entry).max(bound.as_millis() as u64);
     }
 
     /// A message read's fallback (ADR-030): a connection of its own, opened and with `folder` EXAMINEd, outside the
@@ -796,6 +839,37 @@ impl SimpleImapService {
     }
 
     // ---- caches ----------------------------------------------------------------------------------------------------
+
+    pub fn set_copy_source(&self, source: Option<Arc<dyn CopySource>>) {
+        *self
+            .copy_source
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = source;
+    }
+
+    /// The id a read of `email_id` uses: a view id's copy in a real folder when one is known (by the Message-ID this
+    /// service saw for it, or the index's), otherwise `email_id`.
+    pub(crate) fn read_id_for(&self, email_id: &str, folder: &str) -> String {
+        if !is_virtual_mail_view(folder, None) {
+            return email_id.to_owned();
+        }
+        let source = self
+            .copy_source
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone();
+        let Some(source) = source else {
+            return email_id.to_owned();
+        };
+        let message_id = self
+            .state()
+            .message_cache
+            .get(email_id)
+            .and_then(|e| e.message_id.clone());
+        source
+            .real_copy(email_id, message_id.as_deref())
+            .unwrap_or_else(|| email_id.to_owned())
+    }
 
     pub(crate) fn cache_message(&self, email: &EmailSummary) {
         let mut state = self.state();

@@ -121,6 +121,12 @@ pub fn is_likely_certificate_error(error: &(impl ErrorText + ?Sized)) -> bool {
     )
 }
 
+/// A command Bridge accepted and did not answer in time: the connection is up and Bridge is slow, which "could not
+/// connect" would misreport (ADR-032).
+pub fn is_likely_command_timeout(error: &(impl ErrorText + ?Sized)) -> bool {
+    matches_any(error, &["socket timeout"])
+}
+
 /// "Bridge isn't running / wrong host-port", so the caller can point the user at Bridge.
 pub fn is_likely_connection_error(error: &(impl ErrorText + ?Sized)) -> bool {
     matches_any(

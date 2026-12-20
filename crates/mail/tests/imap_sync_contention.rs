@@ -305,3 +305,39 @@ async fn a_read_that_finds_every_connection_taken_answers_on_a_connection_of_its
         search.abort();
     }
 }
+
+// ---- a slow view opens; a view id reads its real copy (ADR-032) -------------------------------------------------------
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_read_from_all_mail_waits_for_bridge_s_slow_examine() {
+    let bridge = bridge_with(vec![
+        (
+            "INBOX".into(),
+            FakeFolder::new(7, (1..=5).map(message).collect()),
+        ),
+        (
+            "All Mail".into(),
+            FakeFolder::new(8, (1..=5).map(message).collect()),
+        ),
+    ])
+    .await;
+    let service = service(&bridge);
+    service.get_folders(false).await.unwrap();
+    // Bridge builds All Mail from every message of the account: about 17 s on a large one, every time.
+    for _ in 0..2 {
+        bridge.delay_next("EXAMINE \"All Mail\"", 17_000);
+    }
+    let started = Instant::now();
+    let read = service.get_email_by_id("All Mail::5").await;
+    assert!(
+        read.is_ok(),
+        "{:?} after {:?}",
+        read.err(),
+        started.elapsed()
+    );
+    assert!(
+        started.elapsed() < Duration::from_secs(30),
+        "{:?}",
+        started.elapsed()
+    );
+}

@@ -1261,3 +1261,87 @@ fn a_cancelled_background_refresh_does_not_block_the_next_one() {
     });
     assert_eq!(probes() - before, 1, "the next search's refresh ran");
 }
+
+/// A message listed or read through All Mail is read from its copy in a real folder when the index knows it, so
+/// All Mail (which Bridge opens slowly) is never opened for it (ADR-032).
+#[tokio::test(flavor = "multi_thread")]
+async fn a_view_id_with_a_known_real_copy_is_read_from_that_copy() {
+    // The same message in INBOX and in the All Mail view (the fake gives one UID one Message-ID).
+    let mut folders = inbox(vec![message(3, "Itinerary", "a@x.com")]);
+    folders.push((
+        "All Mail".into(),
+        pmb_mail::testing::fake_bridge::FakeFolder::new(
+            9,
+            vec![message(3, "Itinerary", "a@x.com")],
+        ),
+    ));
+    let rig = Rig::start(vec![("owner@example.com", folders)]).await;
+    // The index knows INBOX's copy.
+    let synced = rig.call("sync_emails", json!({ "folder": "INBOX" })).await;
+    assert!(!synced.error, "{}", synced.text);
+    let all_mail_opened = || {
+        rig.bridges[0]
+            .commands()
+            .iter()
+            .filter(|c| {
+                c.contains("\"All Mail\"") && (c.starts_with("EXAMINE") || c.starts_with("SELECT"))
+            })
+            .count()
+    };
+    // Listed from All Mail, the id given is the real copy's, the view's kept as viewId.
+    let listed = rig
+        .call(
+            "search_emails",
+            json!({ "folder": "All Mail", "subject": "Itinerary" }),
+        )
+        .await
+        .json
+        .unwrap();
+    let email = &listed["emails"][0];
+    assert!(
+        email["id"].as_str().unwrap().starts_with("INBOX::"),
+        "{email}"
+    );
+    let view_id = email["viewId"].as_str().unwrap().to_owned();
+    assert!(view_id.contains("Mail::9::3"), "{email}");
+    assert_eq!(email["folder"], "INBOX");
+    let opened_before = all_mail_opened();
+
+    // Read by its view id (an agent may hold one), the real copy is read: All Mail is not opened again.
+    let read = rig
+        .call("get_email_by_id", json!({ "emailId": view_id }))
+        .await;
+    assert!(!read.error, "{}", read.text);
+    let detail = read.json.unwrap();
+    assert_eq!(detail["subject"], "Itinerary");
+    assert!(
+        detail["id"].as_str().unwrap().starts_with("INBOX::") && detail["uid"] == 3,
+        "{detail}"
+    );
+    assert_eq!(
+        all_mail_opened(),
+        opened_before,
+        "All Mail was opened for the read"
+    );
+}
+
+/// A folder Bridge does not open in time is reported as that, never as "could not connect" (ADR-032).
+#[tokio::test(flavor = "multi_thread")]
+async fn a_folder_bridge_opens_too_slowly_is_not_reported_as_a_connection_failure() {
+    let mut folders = inbox(vec![message(1, "Hello", "a@x.com")]);
+    folders.push((
+        "Archive".into(),
+        pmb_mail::testing::fake_bridge::FakeFolder::new(9, vec![message(2, "Old", "b@x.com")]),
+    ));
+    let rig = Rig::start(vec![("owner@example.com", folders)]).await;
+    rig.call("get_folders", json!({})).await;
+    for _ in 0..2 {
+        rig.bridges[0].delay_next("EXAMINE \"Archive\"", 120_000);
+    }
+    let read = rig
+        .call("get_email_by_id", json!({ "emailId": "Archive::2" }))
+        .await;
+    assert!(read.error);
+    assert!(!read.text.contains("Could not connect"), "{}", read.text);
+    assert!(read.text.contains("Archive"), "{}", read.text);
+}

@@ -62,6 +62,12 @@ pub const SEARCH_ALL_FOLDERS_BUDGET_MS: u64 = 20_000;
 /// as hung: the read is made once more on a connection of its own (Bridge answers a message read in 1.5 s; the read's
 /// whole budget is BULK_ITEM_TIMEOUT_MS, 30 s, well under a client's 60 s; ADR-030).
 pub const READ_HANG_MS: u64 = 10_000;
+/// The most a read allows for getting a connection and opening a folder: Bridge opens a large view such as All Mail
+/// (every message of the account) in about 17 s, and a read allows twice a folder's last opening (ADR-032).
+pub const READ_OPEN_MAX_MS: u64 = 40_000;
+/// A message read's whole budget, under a client's 60 s with room for what the calling tool does after (a reply's
+/// send): enough for one slow All Mail opening and the FETCH.
+pub const READ_BUDGET_MS: u64 = 45_000;
 /// A tool call slower than this logs, at info level, where its time went (`CallPhases`).
 pub const SLOW_CALL_LOG_MS: u64 = 5_000;
 /// A sync fetches its window this many UIDs at a time, and pauses between them while a read runs.
