@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.6.0](https://github.com/amodelaweb/proton-mail-mcp/compare/v1.5.7...v1.6.0) (2026-12-20)
+
+
+### ✨ Features
+
+* read synced messages from the local store ([#84](https://github.com/amodelaweb/proton-mail-mcp/issues/84)) ([503fca0](https://github.com/amodelaweb/proton-mail-mcp/commit/503fca09de0dcd674e7c53994e9350000deb2234))
+
 ## [1.5.7](https://github.com/amodelaweb/proton-mail-mcp/compare/v1.5.6...v1.5.7) (2026-12-20)
 
 
