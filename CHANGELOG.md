@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.7.0](https://github.com/amodelaweb/proton-mail-mcp/compare/v1.6.0...v1.7.0) (2026-12-20)
+
+
+### ✨ Features
+
+* backfill the store; search attachment text ([#86](https://github.com/amodelaweb/proton-mail-mcp/issues/86)) ([ac4f5f8](https://github.com/amodelaweb/proton-mail-mcp/commit/ac4f5f8afa8ee4945fab6a3013ca5ef2e640dbfb))
+
 ## [1.6.0](https://github.com/amodelaweb/proton-mail-mcp/compare/v1.5.7...v1.6.0) (2026-12-20)
 
 
