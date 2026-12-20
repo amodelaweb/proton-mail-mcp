@@ -392,16 +392,36 @@ pub(crate) fn write_metadata(
         db.prepare_cached("INSERT INTO message_content (email_id, clean_text) VALUES (?, ?)")?
             .execute(params![email_id, text])?;
     }
-    insert_content_fts(db, rowid, metadata.clean_text.as_deref(), &metadata.links)?;
+    let attachment_texts: Vec<&str> = metadata
+        .attachments
+        .iter()
+        .filter_map(|a| a.text.as_deref())
+        .collect();
+    insert_content_fts(
+        db,
+        rowid,
+        metadata.clean_text.as_deref(),
+        &metadata.links,
+        &attachment_texts,
+    )?;
     Ok(true)
 }
 
+/// The clean body, with what the attachments say (their extracted text) after it, so a word in an attachment finds
+/// its message (ADR-039).
 fn insert_content_fts(
     db: &Connection,
     rowid: i64,
     clean_text: Option<&str>,
     links: &[LinkEntry],
+    attachment_texts: &[&str],
 ) -> rusqlite::Result<()> {
+    let text = std::iter::once(clean_text.unwrap_or(""))
+        .chain(attachment_texts.iter().copied())
+        .filter(|t| !t.is_empty())
+        .collect::<Vec<_>>()
+        .join("\n\n");
+    let clean_text = Some(text.as_str()).filter(|t| !t.is_empty());
     let link_texts = links
         .iter()
         .map(|l| l.text.as_str())
@@ -427,13 +447,27 @@ pub(crate) fn rebuild_content_fts(db: &Connection) -> rusqlite::Result<()> {
     let ids: Vec<(String, i64)> = db
         .prepare(
             "SELECT email_id, rowid FROM messages WHERE email_id IN (SELECT email_id FROM message_content
-             UNION SELECT email_id FROM message_links)",
+             UNION SELECT email_id FROM message_links
+             UNION SELECT email_id FROM message_attachment_details WHERE text IS NOT NULL)",
         )?
         .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?
         .collect::<rusqlite::Result<_>>()?;
     for (email_id, rowid) in ids {
         let content = read_content(db, &email_id)?;
-        insert_content_fts(db, rowid, content.clean_text.as_deref(), &content.links)?;
+        let attachment_texts: Vec<String> = db
+            .prepare_cached(
+                "SELECT text FROM message_attachment_details WHERE email_id = ? AND text IS NOT NULL ORDER BY position",
+            )?
+            .query_map([&email_id], |row| row.get(0))?
+            .collect::<rusqlite::Result<_>>()?;
+        let attachment_texts: Vec<&str> = attachment_texts.iter().map(String::as_str).collect();
+        insert_content_fts(
+            db,
+            rowid,
+            content.clean_text.as_deref(),
+            &content.links,
+            &attachment_texts,
+        )?;
     }
     Ok(())
 }

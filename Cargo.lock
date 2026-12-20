@@ -2276,6 +2276,7 @@ dependencies = [
  "pmb-index",
  "pmb-mail",
  "regex",
+ "rusqlite",
  "serde",
  "serde_json",
  "sha2",
