@@ -538,6 +538,7 @@ pub(crate) fn to_summary(
         labels: Vec::new(),
         is_automated: detect_automated_from_headers(message.headers.as_deref()),
         delivered_to: parse_delivered_to_from_headers(message.headers.as_deref()),
+        stored_body: None,
     }
 }
 
@@ -1057,7 +1058,11 @@ impl SimpleImapService {
         Ok(uids.iter().filter_map(|uid| found.remove(uid)).collect())
     }
 
+    /// From the local store when it holds the message (no Bridge round trip, ADR-039), else read from Bridge.
     pub async fn get_email_by_id(&self, email_id: &str) -> Result<EmailDetail> {
+        if let Some(detail) = self.stored_detail(email_id) {
+            return Ok(detail);
+        }
         Ok(self.get_parsed_mail_detail(email_id).await?.0)
     }
 
@@ -3408,11 +3413,16 @@ impl SimpleImapService {
         for message in &messages {
             let summary = to_summary(folder, message, uid_validity.as_deref());
             let mut enriched = summary;
-            let mut index_text = None;
+            let (mut index_text, mut stored_body) = (None, None);
             if let Some(source) = &message.source {
                 let parsed = parse_source(source);
                 enriched = enrich_summary_from_parsed(enriched, &parsed, include_attachment_text);
                 index_text = self.index_body_text(&parsed);
+                stored_body = Some(Box::new(pmb_core::types::StoredBody {
+                    text: body_text(&parsed),
+                    html: parsed.html.clone(),
+                    headers: parsed.headers.clone(),
+                }));
                 if index_documents
                     && let Some(document) = self.extract_document_search_text(&parsed).await
                 {
@@ -3423,9 +3433,10 @@ impl SimpleImapService {
                 }
             }
             self.cache_message(&enriched);
-            // The longer text goes to the index only.
+            // The longer text and the content go to the index only.
             emails.push(EmailSummary {
                 index_text,
+                stored_body,
                 ..enriched
             });
         }

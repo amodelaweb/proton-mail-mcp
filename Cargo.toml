@@ -52,6 +52,7 @@ rmcp = { version = "3.15", default-features = false, features = ["server", "tran
 
 # Index and attachments (research/attachments-and-sqlite.md)
 rusqlite = { version = "0.44", features = ["bundled", "functions"] }
+brotli = "9"
 pdf_oxide = "=0.3.78"
 
 [workspace.lints.rust]

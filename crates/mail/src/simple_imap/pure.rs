@@ -68,6 +68,9 @@ pub const READ_OPEN_MAX_MS: u64 = 40_000;
 /// A message read's whole budget, under a client's 60 s with room for what the calling tool does after (a reply's
 /// send): enough for one slow All Mail opening and the FETCH.
 pub const READ_BUDGET_MS: u64 = 45_000;
+/// The oldest folder sync a read answers from the local store (ADR-039): the background sync runs every few minutes;
+/// a server without it reads from Bridge.
+pub const STORED_READ_MAX_AGE_MS: i64 = 15 * 60_000;
 /// A tool call slower than this logs, at info level, where its time went (`CallPhases`).
 pub const SLOW_CALL_LOG_MS: u64 = 5_000;
 /// A sync fetches its window this many UIDs at a time, and pauses between them while a read runs.
