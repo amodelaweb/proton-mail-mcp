@@ -32,6 +32,8 @@ pub struct Budget {
     pub batch: usize,
     /// A larger message is analyzed from its headers only.
     pub max_source_bytes: u64,
+    /// How long the content backfill goes on past `time` while the mailbox is idle (`backfill_while_idle`).
+    pub idle_time: Duration,
 }
 
 impl Default for Budget {
@@ -41,6 +43,8 @@ impl Default for Budget {
             time: Duration::from_secs(20),
             batch: 10,
             max_source_bytes: 25 * 1024 * 1024,
+            // Under the sync interval: the after-sync task does not hold the next sync back for long.
+            idle_time: Duration::from_secs(120),
         }
     }
 }
@@ -147,15 +151,37 @@ impl Enricher {
         Ok(report)
     }
 
+    /// The content backfill past the run's budget, one batch at a time, while no interactive call has run for
+    /// INTERACTIVE_QUIET_MS (ADR-029): checked before every batch, so one arriving stops it after the batch in hand,
+    /// and memory is one batch. Up to `budget.idle_time`; what is left resumes next time. The messages stored.
+    pub async fn backfill_while_idle(&self, budget: Budget) -> Result<usize, String> {
+        let until = Instant::now() + budget.idle_time;
+        let one_batch = Budget {
+            max_messages: budget.batch.max(1),
+            ..budget
+        };
+        let mut stored = 0;
+        while Instant::now() < until && self.imap.background_may_run() {
+            let mut report = EnrichReport::default();
+            let processed = self.backfill_store(one_batch, until, &mut report).await?;
+            stored += report.stored;
+            if processed == 0 || report.stopped_early {
+                break;
+            }
+        }
+        Ok(stored)
+    }
+
     /// With the time the metadata left, the content of messages indexed before the local store (ADR-039), newest
     /// first, on the background connection: a later read of them needs no Bridge. One that cannot be stored (too
     /// large, gone) is marked, so it is not asked for again.
+    /// The messages it went through (stored or marked).
     async fn backfill_store(
         &self,
         budget: Budget,
         deadline: Instant,
         report: &mut EnrichReport,
-    ) -> Result<(), String> {
+    ) -> Result<usize, String> {
         let index = Arc::clone(&self.index);
         let pending =
             tokio::task::spawn_blocking(move || index.list_store_pending(budget.max_messages))
@@ -169,11 +195,12 @@ impl Enricher {
                 None => folders.push((message.folder.clone(), vec![message])),
             }
         }
+        let mut processed = 0;
         for (folder, messages) in &folders {
             for chunk in messages.chunks(budget.batch.max(1)) {
                 if Instant::now() >= deadline {
                     report.stopped_early = true;
-                    return Ok(());
+                    return Ok(processed);
                 }
                 let uids: Vec<u32> = chunk.iter().map(|m| m.uid).collect();
                 let fetched = match self
@@ -189,7 +216,7 @@ impl Enricher {
                             Some(json!({ "folder": folder, "error": error.to_string() })),
                         );
                         report.stopped_early = true;
-                        return Ok(());
+                        return Ok(processed);
                     }
                 };
                 let mut by_uid: HashMap<u32, _> = fetched.into_iter().map(|f| (f.uid, f)).collect();
@@ -208,6 +235,7 @@ impl Enricher {
                     .iter()
                     .filter(|(_, stored)| stored.is_some())
                     .count();
+                processed += records.len();
                 let index = Arc::clone(&self.index);
                 tokio::task::spawn_blocking(move || {
                     for (email_id, stored) in &records {
@@ -220,7 +248,7 @@ impl Enricher {
                 .map_err(other)?;
             }
         }
-        Ok(())
+        Ok(processed)
     }
 
     async fn metadata_of(&self, source: &[u8], headers_only: bool) -> MessageMetadata {
@@ -281,6 +309,13 @@ pub fn after_sync_task(
             if let Err(error) = enricher.run(Budget::default()).await {
                 logger().warn(
                     "Metadata enrichment failed",
+                    SOURCE,
+                    Some(json!({ "error": error })),
+                );
+            }
+            if let Err(error) = enricher.backfill_while_idle(Budget::default()).await {
+                logger().warn(
+                    "Content backfill failed",
                     SOURCE,
                     Some(json!({ "error": error })),
                 );

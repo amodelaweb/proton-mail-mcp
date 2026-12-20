@@ -393,3 +393,52 @@ async fn the_background_run_stores_the_content_of_messages_indexed_before_the_st
         "nothing asked for twice"
     );
 }
+
+/// Past its budget the backfill goes on while the mailbox is idle, a batch at a time, and stops as soon as an
+/// interactive call is running or ran within INTERACTIVE_QUIET_MS (ADR-029); the next idle stretch resumes it.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_idle_backfill_yields_to_an_interactive_call_and_resumes() {
+    let setup = Setup::synced((1..=30).map(plain).collect()).await;
+    rusqlite::Connection::open(setup.index.db_path())
+        .unwrap()
+        .execute_batch("DELETE FROM message_store")
+        .unwrap();
+    let enricher = Enricher::new(setup.imap.clone(), setup.index.clone());
+    let small = Budget {
+        batch: 5,
+        ..Budget::default()
+    };
+    let pending = || setup.index.list_store_pending(100).unwrap().len();
+
+    // An interactive call running: nothing starts.
+    let imap = setup.imap.clone();
+    let (started, release) = (
+        std::sync::Arc::new(tokio::sync::Notify::new()),
+        std::sync::Arc::new(tokio::sync::Notify::new()),
+    );
+    let call = {
+        let (started, release) = (started.clone(), release.clone());
+        tokio::spawn(async move {
+            pmb_mail::simple_imap::interactive_scope(&[&*imap], async {
+                started.notify_one();
+                release.notified().await;
+            })
+            .await;
+        })
+    };
+    started.notified().await;
+    assert_eq!(enricher.backfill_while_idle(small).await.unwrap(), 0);
+    assert_eq!(pending(), 30);
+    release.notify_one();
+    call.await.unwrap();
+    // Just ended: still within the quiet time, so still nothing.
+    assert_eq!(enricher.backfill_while_idle(small).await.unwrap(), 0);
+
+    // Quiet: it goes through every batch, well past one run's batch.
+    tokio::time::sleep(std::time::Duration::from_millis(
+        pmb_mail::simple_imap::INTERACTIVE_QUIET_MS as u64 + 100,
+    ))
+    .await;
+    assert_eq!(enricher.backfill_while_idle(small).await.unwrap(), 30);
+    assert_eq!(pending(), 0);
+}
