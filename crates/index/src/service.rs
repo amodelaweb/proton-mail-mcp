@@ -12,9 +12,9 @@ use pmb_core::dates::{
 };
 use pmb_core::helpers::{
     DEFAULT_INDEX_BODY_CHARS, create_email_id, dedupe_emails, extract_domain, fold_search_text,
-    is_outgoing_message, is_self_address, lower_case_address, normalize_mailbox_label,
-    normalize_message_id, search_equals, search_includes, search_key, search_needles,
-    sort_emails_by_newest,
+    is_outgoing_message, is_self_address, is_virtual_mail_view, lower_case_address,
+    normalize_mailbox_label, normalize_message_id, search_equals, search_includes, search_key,
+    search_needles, sort_emails_by_newest,
 };
 use pmb_core::js::{encode_uri_component, iso_string, now_iso, now_millis};
 use pmb_core::logger::{Logger, logger};
@@ -46,8 +46,8 @@ use crate::query::{
 };
 use crate::schema::{
     DB_SCHEMA_VERSION, FTS_KEY_VERSION, GRAPH_SQL, MESSAGE_KEY_VERSION, METADATA_SQL, SCHEMA_SQL,
-    SIDE_TABLES_SQL, ensure_messages_columns, row_to_checkpoint, row_to_email_summary,
-    row_to_folder_info, row_to_indexed_folder, strategy_name,
+    SIDE_TABLES_SQL, ensure_messages_columns, json_array, merged_labels, row_to_checkpoint,
+    row_to_email_summary, row_to_folder_info, row_to_indexed_folder, strategy_name,
 };
 use crate::threads::{
     ThreadStat, actionable_score, build_mailbox_messages, build_threads, canonical_message_key,
@@ -482,6 +482,82 @@ fn fts_columns(email: &EmailSummary, preview: &str, attachment_text: Option<&str
     ]
 }
 
+/// The folders among the stored list and `extra` that are views (All Mail, Starred, Labels/*, by name or special use).
+fn view_folders<'a>(
+    db: &Connection,
+    extra: impl Iterator<Item = &'a str>,
+) -> rusqlite::Result<HashSet<String>> {
+    let mut views: HashSet<String> = db
+        .prepare_cached("SELECT path, special_use FROM folders")?
+        .query_map([], |row| {
+            Ok((row.get::<_, String>(0)?, row.get::<_, Option<String>>(1)?))
+        })?
+        .collect::<rusqlite::Result<Vec<_>>>()?
+        .into_iter()
+        .filter(|(path, special_use)| is_virtual_mail_view(path, special_use.as_deref()))
+        .map(|(path, _)| path)
+        .collect();
+    views.extend(
+        extra
+            .filter(|folder| is_virtual_mail_view(folder, None))
+            .map(str::to_owned),
+    );
+    Ok(views)
+}
+
+/// Sets each message's view labels (the Labels/ views that hold it, by Message-ID) on its real rows, with their key
+/// and full-text row: a label query reads the message's own row (ADR-038).
+fn refresh_labels(db: &Connection, message_ids: &[String]) -> rusqlite::Result<()> {
+    for message_id in message_ids {
+        let labels: Vec<String> = db
+            .prepare_cached(
+                "SELECT DISTINCT folder FROM view_rows WHERE message_id = ? AND folder LIKE 'Labels/%' ORDER BY folder",
+            )?
+            .query_map([message_id], |row| row.get(0))?
+            .collect::<rusqlite::Result<_>>()?;
+        let view_labels_json = json_text(&labels);
+        let rows: Vec<(i64, EmailSummary)> = {
+            let mut stmt = db.prepare_cached(
+                "SELECT rowid AS _rowid, * FROM messages WHERE message_id = ? AND view_labels_json IS NOT ?",
+            )?;
+            let rows = stmt.query_map(params![message_id, view_labels_json], |row| {
+                let own = json_array(row.get::<_, Option<String>>("labels_json")?.as_deref());
+                Ok((row.get::<_, i64>("_rowid")?, own, row_to_email_summary(row)))
+            })?;
+            let mut out = Vec::new();
+            for row in rows {
+                let (rowid, own, email) = row?;
+                if let Ok(email) = email {
+                    out.push((
+                        rowid,
+                        EmailSummary {
+                            labels: merged_labels(own, labels.clone()),
+                            ..email
+                        },
+                    ));
+                }
+            }
+            out
+        };
+        for (rowid, email) in rows {
+            db.prepare_cached("UPDATE messages SET view_labels_json = ? WHERE email_id = ?")?
+                .execute(params![view_labels_json, email.id])?;
+            db.prepare_cached("UPDATE message_keys SET labels_key = FOLD(?) WHERE email_id = ?")?
+                .execute(params![json_text(&email.labels), email.id])?;
+            let preview = read_body(db, &email.id)?
+                .or_else(|| email.preview.clone())
+                .unwrap_or_default();
+            insert_fts(
+                db,
+                rowid,
+                &email.id,
+                &fts_columns(&email, &preview, email.attachment_text.as_deref()),
+            )?;
+        }
+    }
+    Ok(())
+}
+
 // The row's rowid is the message's rowid in `messages`, so replacing or deleting it is a key lookup (the delete
 // trigger on messages removes it with the message).
 fn insert_fts(
@@ -830,6 +906,7 @@ impl LocalIndexService {
         }
         self.rebuild_fts_if_needed(&db)?;
         self.reset_index_if_body_chars_changed(&db)?;
+        self.move_view_rows(&db)?;
         db.execute_batch(TOUCH_SQL)?;
         self.rebuild_graph_if_needed(&db)?;
         inner.db = Some(db);
@@ -900,6 +977,51 @@ impl LocalIndexService {
         )?;
         set_metadata(&tx, "schemaVersion", &DB_SCHEMA_VERSION.to_string())?;
         tx.commit()?;
+        Ok(())
+    }
+
+    // An index from before ADR-038 holds the views' messages as rows of their own (in production 840k of 1.04M rows,
+    // every message once per view): their UIDs move to view_rows, their labels onto the real rows, and the rows go.
+    // Once; the graph is rebuilt after, as its count no longer matches.
+    fn move_view_rows(&self, db: &Connection) -> Result<()> {
+        let stored: Vec<String> = db
+            .prepare("SELECT DISTINCT folder FROM messages")?
+            .query_map([], |row| row.get(0))?
+            .collect::<rusqlite::Result<_>>()?;
+        let views = view_folders(db, stored.iter().map(String::as_str))?;
+        let present: Vec<&String> = stored.iter().filter(|f| views.contains(*f)).collect();
+        if present.is_empty() {
+            return Ok(());
+        }
+        let started = std::time::Instant::now();
+        let tx = db.unchecked_transaction()?;
+        let mut moved = 0;
+        for folder in &present {
+            moved += tx
+                .prepare_cached(
+                    "INSERT OR IGNORE INTO view_rows (folder, uid, message_id)
+                     SELECT folder, uid, NULLIF(message_id, '') FROM messages WHERE folder = ?",
+                )?
+                .execute([folder])?;
+        }
+        let labelled: Vec<String> = tx
+            .prepare(
+                "SELECT DISTINCT message_id FROM view_rows WHERE folder LIKE 'Labels/%' AND message_id IS NOT NULL",
+            )?
+            .query_map([], |row| row.get(0))?
+            .collect::<rusqlite::Result<_>>()?;
+        for folder in &present {
+            tx.prepare_cached("DELETE FROM messages WHERE folder = ?")?
+                .execute([folder])?;
+        }
+        refresh_labels(&tx, &labelled)?;
+        tx.commit()?;
+        run_to_end(db, "PRAGMA incremental_vacuum")?;
+        self.log.info(
+            "Moved the views' messages out of the index (one-time)",
+            CONTEXT,
+            Some(json!({ "rows": moved, "folders": present.len(), "ms": started.elapsed().as_millis() as u64 })),
+        );
         Ok(())
     }
 
@@ -1213,9 +1335,10 @@ impl LocalIndexService {
                 None => match pmb_core::helpers::parse_email_id(view_email_id) {
                     Ok(id) => {
                         s.db.prepare_cached(
-                            "SELECT message_id FROM messages WHERE folder = ? AND uid = ?",
+                            "SELECT message_id FROM view_rows WHERE folder = ? AND uid = ?
+                             UNION ALL SELECT message_id FROM messages WHERE folder = ? AND uid = ?",
                         )?
-                        .query_row(params![id.folder, id.uid], |row| {
+                        .query_row(params![id.folder, id.uid, id.folder, id.uid], |row| {
                             row.get::<_, Option<String>>(0)
                         })
                         .optional()?
@@ -1641,7 +1764,7 @@ impl Session<'_> {
         let log = self.svc.log;
         let tx = db.unchecked_transaction()?;
         // Only this write's changes feed the thread graph update below.
-        tx.execute_batch("DELETE FROM temp.touched_messages")?;
+        tx.execute_batch("DELETE FROM temp.touched_messages; DELETE FROM temp.label_refresh;")?;
         let special_uses_before = special_uses(&tx)?;
 
         set_metadata(&tx, "schemaVersion", &DB_SCHEMA_VERSION.to_string())?;
@@ -1651,6 +1774,8 @@ impl Session<'_> {
         // The delete trigger takes each message's full-text rows with it.
         let delete_folder_messages = |folder: &str| -> rusqlite::Result<()> {
             tx.prepare_cached("DELETE FROM messages WHERE folder = ?")?
+                .execute([folder])?;
+            tx.prepare_cached("DELETE FROM view_rows WHERE folder = ?")?
                 .execute([folder])?;
             Ok(())
         };
@@ -1806,7 +1931,28 @@ impl Session<'_> {
             })?;
         }
 
+        // A view's messages are kept as which message each UID is (view_rows), never as rows of their own (ADR-038).
+        let views = view_folders(&tx, input.emails.iter().map(|e| e.folder.as_str()))?;
         for email in &input.emails {
+            if views.contains(&email.folder) {
+                tx.prepare_cached(
+                    "INSERT INTO view_rows (folder, uid, message_id) VALUES (?, ?, ?)
+                     ON CONFLICT(folder, uid) DO UPDATE SET message_id = excluded.message_id",
+                )?
+                .execute(params![
+                    email.folder,
+                    email.uid,
+                    non_empty(email.message_id.as_deref())
+                ])?;
+                continue;
+            }
+            if let Some(message_id) = non_empty(email.message_id.as_deref()) {
+                // Its labels come from the label views: written again below.
+                tx.prepare_cached(
+                    "INSERT OR IGNORE INTO temp.label_refresh (message_id) VALUES (?)",
+                )?
+                .execute([message_id])?;
+            }
             // Rows indexed before the UIDVALIDITY-embedding id (`folder::uid::checksum`) or before the checksum
             // (`folder::uid`) are the same physical message: carry their content over and delete them, newest shape
             // first, so exactly one row survives. A real UIDVALIDITY change already wiped the folder above.
@@ -1844,8 +1990,9 @@ impl Session<'_> {
             let labels_json = json_text(&email.labels);
             // RETURNING gives the stored values after COALESCE: a flags-only sync brings no preview, and the FTS row
             // must be rebuilt from what is kept (content of a fixed UID never changes, only its flags).
-            let (rowid, persisted_preview, persisted_attachment_text): (
+            let (rowid, persisted_preview, persisted_attachment_text, view_labels): (
                 i64,
+                Option<String>,
                 Option<String>,
                 Option<String>,
             ) = tx
@@ -1898,7 +2045,7 @@ impl Session<'_> {
         -- NULL; the headers of a fixed UID never change, so keeping the stored verdict is safe.
         is_automated = COALESCE(excluded.is_automated, messages.is_automated),
         delivered_to = COALESCE(excluded.delivered_to, messages.delivered_to)
-      RETURNING rowid, preview, attachment_text
+      RETURNING rowid, preview, attachment_text, view_labels_json
     ",
                 )?
                 .query_row(
@@ -1931,9 +2078,15 @@ impl Session<'_> {
                         "@is_automated": email.is_automated.map(i64::from),
                         "@delivered_to": email.delivered_to,
                     },
-                    |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+                    |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
                 )?;
 
+            // The key and full-text row carry the labels the views give it as well (ADR-038).
+            let email = &EmailSummary {
+                labels: merged_labels(email.labels.clone(), json_array(view_labels.as_deref())),
+                ..email.clone()
+            };
+            let labels_json = json_text(&email.labels);
             tx.prepare_cached(
                 "
       INSERT INTO message_keys (email_id, subject_key, preview_key, from_key, to_key, cc_key, bcc_key, labels_key, folder_key)
@@ -1982,6 +2135,25 @@ impl Session<'_> {
                 continue;
             };
             if reset_folders.contains(stat.folder.as_str()) {
+                continue;
+            }
+            if views.contains(&stat.folder) {
+                // A view keeps no flags: only what is gone from it.
+                let (low, high) = sweep.range.unwrap_or((0, u32::MAX));
+                let present: HashSet<u32> = sweep.present.iter().copied().collect();
+                let gone: Vec<u32> = tx
+                    .prepare_cached(
+                        "SELECT uid FROM view_rows WHERE folder = ? AND uid BETWEEN ? AND ?",
+                    )?
+                    .query_map(params![&stat.folder, low, high], |row| row.get(0))?
+                    .collect::<rusqlite::Result<Vec<u32>>>()?
+                    .into_iter()
+                    .filter(|uid| !present.contains(uid))
+                    .collect();
+                for uid in gone {
+                    tx.prepare_cached("DELETE FROM view_rows WHERE folder = ? AND uid = ?")?
+                        .execute(params![&stat.folder, uid])?;
+                }
                 continue;
             }
             let present: HashSet<u32> = sweep.present.iter().copied().collect();
@@ -2082,9 +2254,21 @@ impl Session<'_> {
         ",
                 )?
                 .execute(params![folder, start, end])?;
+                tx.prepare_cached(
+                    "DELETE FROM view_rows WHERE folder = ? AND uid BETWEEN ? AND ?
+                       AND uid NOT IN (SELECT uid FROM temp_snapshot_uids)",
+                )?
+                .execute(params![folder, start, end])?;
             }
             tx.execute_batch("DELETE FROM temp_snapshot_uids")?;
         }
+
+        let refresh: Vec<String> = tx
+            .prepare("SELECT message_id FROM temp.label_refresh")?
+            .query_map([], |row| row.get(0))?
+            .collect::<rusqlite::Result<_>>()?;
+        tx.execute_batch("DELETE FROM temp.label_refresh")?;
+        refresh_labels(&tx, &refresh)?;
 
         let (folders, owner) = graph_inputs(&tx)?;
         if special_uses(&tx)? == special_uses_before {
@@ -2455,9 +2639,10 @@ impl Session<'_> {
         // Real counts: the thread/label builders below read a capped set, but these must not plateau at the cap.
         let mut by_folder: HashMap<String, u64> = HashMap::new();
         {
-            let mut stmt = self
-                .db
-                .prepare_cached("SELECT folder, COUNT(*) AS count FROM messages GROUP BY folder")?;
+            let mut stmt = self.db.prepare_cached(
+                "SELECT folder, COUNT(*) AS count FROM messages GROUP BY folder
+                     UNION ALL SELECT folder, COUNT(*) AS count FROM view_rows GROUP BY folder",
+            )?;
             let mut rows = stmt.query([])?;
             while let Some(row) = rows.next()? {
                 by_folder.insert(
@@ -2798,7 +2983,24 @@ impl Session<'_> {
         filters: &SearchEmailsInput,
         extra: Option<&SqlFilter>,
     ) -> Result<SearchResult> {
-        let normalized = normalize_filters(filters, true);
+        let mut normalized = normalize_filters(filters, true);
+        // A view is not stored as rows (ADR-038): it is what it shows of the real rows.
+        if let Some(folder) = non_empty(normalized.folder.as_deref()).map(str::to_owned)
+            && view_folders(self.db, std::iter::once(folder.as_str()))?.contains(&folder)
+        {
+            let special_use: Option<String> = self
+                .db
+                .prepare_cached("SELECT special_use FROM folders WHERE path = ?")?
+                .query_row([&folder], |row| row.get(0))
+                .optional()?
+                .flatten();
+            normalized.folder = None;
+            if folder.starts_with("Labels/") {
+                normalized.label = normalize_mailbox_label(Some(&folder));
+            } else if folder == "Starred" || special_use.as_deref() == Some("\\Flagged") {
+                normalized.is_starred = Some(true);
+            }
+        }
         let limit = normalized.limit.map_or(50, |l| l as usize);
         let thread_id = normalized
             .thread_id

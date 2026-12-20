@@ -1509,6 +1509,15 @@ pub fn summarize_calendar_text(value: &str) -> Option<String> {
     )
 }
 
+/// A view Bridge builds from messages that live in real folders: All Mail, Starred and the Labels/ folders.
+pub fn is_virtual_mail_view(path: &str, special_use: Option<&str>) -> bool {
+    path.starts_with("Labels/")
+        || path == "All Mail"
+        || special_use == Some("\\All")
+        || path == "Starred"
+        || special_use == Some("\\Flagged")
+}
+
 /// The display name of a folder or label path: the special folders by role ("Inbox", "Sent", ...), "Labels/x" as
 /// "x". A name with a bare "%" ("50% off") is used as is.
 pub fn normalize_mailbox_label(value: Option<&str>) -> Option<String> {

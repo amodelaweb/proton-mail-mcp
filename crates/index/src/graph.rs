@@ -26,6 +26,17 @@ pub(crate) const GRAPH_VERSION: &str = "2";
 // No OR IGNORE in the trigger bodies: an outer statement's conflict clause (an upsert's) would override it.
 pub(crate) const TOUCH_SQL: &str = r"
       CREATE TEMP TABLE IF NOT EXISTS touched_messages (email_id TEXT PRIMARY KEY);
+      CREATE TEMP TABLE IF NOT EXISTS label_refresh (message_id TEXT PRIMARY KEY);
+      CREATE TEMP TRIGGER IF NOT EXISTS label_view_added AFTER INSERT ON view_rows
+        WHEN new.folder LIKE 'Labels/%' AND new.message_id IS NOT NULL BEGIN
+        INSERT INTO label_refresh (message_id) SELECT new.message_id
+        WHERE NOT EXISTS (SELECT 1 FROM label_refresh WHERE message_id = new.message_id);
+      END;
+      CREATE TEMP TRIGGER IF NOT EXISTS label_view_removed AFTER DELETE ON view_rows
+        WHEN old.folder LIKE 'Labels/%' AND old.message_id IS NOT NULL BEGIN
+        INSERT INTO label_refresh (message_id) SELECT old.message_id
+        WHERE NOT EXISTS (SELECT 1 FROM label_refresh WHERE message_id = old.message_id);
+      END;
       CREATE TEMP TRIGGER IF NOT EXISTS touched_on_insert AFTER INSERT ON messages BEGIN
         INSERT INTO touched_messages (email_id) SELECT new.email_id
         WHERE NOT EXISTS (SELECT 1 FROM touched_messages WHERE email_id = new.email_id);
