@@ -82,9 +82,27 @@ fn handle_office(payload: &[u8]) -> Vec<u8> {
     to_json(&reply)
 }
 
+/// The JSON of `value` in a buffer of exactly its size. A PDF reply carries page images as base64 (over 100 MB for ten
+/// 400 dpi scans), and `serde_json::to_vec` grows its buffer by doubling: measured on Linux, the last doubling was a
+/// single 258 MB allocation that the 512 MB `RLIMIT_DATA` refused. Counting first costs a second pass of encoding.
 pub(crate) fn to_json(value: &impl Serialize) -> Vec<u8> {
-    // INFALLIBLE: the reply types are plain structs and enums with string keys.
-    serde_json::to_vec(value).unwrap_or_default()
+    struct Counter(usize);
+    impl std::io::Write for Counter {
+        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+            self.0 += bytes.len();
+            Ok(bytes.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+    let mut counter = Counter(0);
+    // INFALLIBLE: the reply types are plain structs and enums with string keys, and neither writer fails.
+    if serde_json::to_writer(&mut counter, value).is_err() {
+        return Vec::new();
+    }
+    let mut out = Vec::with_capacity(counter.0);
+    serde_json::to_writer(&mut out, value).map_or_else(|_| Vec::new(), |()| out)
 }
 
 pub(crate) fn encode_payload(header: &impl Serialize, content: &[u8]) -> Vec<u8> {
@@ -102,9 +120,9 @@ pub(crate) fn decode_payload<T: DeserializeOwned>(payload: &[u8]) -> Option<(T, 
     ))
 }
 
-/// Caps the process's memory. Past the cap the process aborts (SIGABRT), which the parent reports as "too large or
-/// complex". Linux enforces `RLIMIT_DATA` on every allocation; macOS ignores it, so a watchdog thread also aborts once
-/// the peak resident size passes the cap.
+/// Caps the process's memory. Past the cap the process aborts (SIGABRT) after saying so on stderr, which the parent
+/// reports as the memory limit. Linux enforces `RLIMIT_DATA` on every allocation (Rust then prints "memory allocation
+/// of N bytes failed"); macOS ignores it, so a watchdog thread also aborts once the peak resident size passes the cap.
 #[cfg(unix)]
 fn limit_memory(mb: u64) {
     use nix::sys::resource::{Resource, UsageWho, getrlimit, getrusage, setrlimit};
@@ -121,6 +139,7 @@ fn limit_memory(mb: u64) {
             let peak = getrusage(UsageWho::RUSAGE_SELF)
                 .map_or(0, |usage| u64::try_from(usage.max_rss()).unwrap_or(0));
             if peak.saturating_mul(unit) > bytes {
+                eprintln!("{}", crate::child_job::MEMORY_LIMIT_MARKER);
                 std::process::abort();
             }
             std::thread::sleep(std::time::Duration::from_millis(5));
@@ -131,4 +150,15 @@ fn limit_memory(mb: u64) {
 #[cfg(not(unix))]
 fn limit_memory(_mb: u64) {
     // Windows has no rlimit; a Job Object needs FFI, and the workspace forbids unsafe code. The timeout still applies.
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn a_reply_is_encoded_in_a_buffer_of_exactly_its_size() {
+        let reply = serde_json::json!({ "images": vec!["x".repeat(3_000_000); 5] });
+        let encoded = super::to_json(&reply);
+        assert_eq!(encoded.len(), encoded.capacity());
+        assert_eq!(encoded, serde_json::to_vec(&reply).unwrap_or_default());
+    }
 }

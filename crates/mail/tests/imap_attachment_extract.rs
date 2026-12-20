@@ -236,7 +236,7 @@ async fn an_ocr_failure_on_a_scan_only_pdf_is_one_clear_error() {
         .await
         .unwrap_err();
     let pattern = regex::Regex::new(
-        r"the PDF has no text layer and OCR failed\. The OCR command .* was not found\.",
+        r"The PDF has no text layer and OCR failed\. The OCR command .* was not found\.",
     )
     .unwrap();
     assert!(pattern.is_match(&error.message), "{}", error.message);

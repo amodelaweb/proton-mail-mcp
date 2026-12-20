@@ -2,7 +2,8 @@
 //! [`crate::worker`]). A parser that loops, overflows its stack or runs out of memory takes only that process down.
 //!
 //! The MCP protocol runs over this process's stdout, so the child never gets it: the payload goes to the child's stdin,
-//! the outcome comes back on a pipe of its own stdout, stderr is discarded. The child starts with an empty environment
+//! the outcome comes back on a pipe of its own stdout, and the end of its stderr says why it died (out of memory, a
+//! stack overflow, a panic). The child starts with an empty environment
 //! (no secrets; only `SystemRoot` on Windows).
 
 use std::process::Stdio;
@@ -35,6 +36,67 @@ pub struct Died {
     /// Set when a signal killed the child; exit code 134 (a Windows abort) is reported as [`SIGABRT`].
     pub signal: Option<i32>,
     pub error: Option<String>,
+    /// The last [`STDERR_TAIL_BYTES`] of the child's stderr: Rust's own words for an abort.
+    pub stderr: Option<String>,
+    /// The memory cap the child ran under, in MB.
+    pub memory_mb: Option<u64>,
+}
+
+/// "30 s", or "250 ms" under a second.
+pub fn describe_duration(duration: Duration) -> String {
+    if duration >= Duration::from_secs(1) {
+        format!("{} s", (duration.as_millis() as f64 / 1000.0).round())
+    } else {
+        format!("{} ms", duration.as_millis())
+    }
+}
+
+/// How much of a dead child's stderr is kept.
+pub const STDERR_TAIL_BYTES: usize = 2048;
+
+/// What a worker writes to stderr right before it aborts at its memory cap (the macOS watchdog; on Linux the failed
+/// allocation prints Rust's "memory allocation of N bytes failed").
+pub const MEMORY_LIMIT_MARKER: &str = "pmb-extract-worker: memory limit reached";
+
+/// Why a child ended without an outcome, read from its exit status and its stderr.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DeathCause {
+    NotStarted,
+    /// Past its memory cap.
+    MemoryLimit,
+    /// The parser recursed past the end of its stack.
+    StackOverflow,
+    /// Killed by another signal.
+    Signal(i32),
+    /// Exited with a failure (a panic is exit code 101).
+    Failed,
+    /// Exited 0 without an outcome, or with an unexpected code.
+    Unexpected,
+}
+
+impl Died {
+    pub fn cause(&self) -> DeathCause {
+        if !self.started {
+            return DeathCause::NotStarted;
+        }
+        let stderr = self.stderr.as_deref().unwrap_or("");
+        if stderr.contains(MEMORY_LIMIT_MARKER)
+            || (stderr.contains("memory allocation of") && stderr.contains("failed"))
+        {
+            return DeathCause::MemoryLimit;
+        }
+        if stderr.contains("has overflowed its stack") {
+            return DeathCause::StackOverflow;
+        }
+        if let Some(signal) = self.signal {
+            return DeathCause::Signal(signal);
+        }
+        if self.crashed {
+            DeathCause::Failed
+        } else {
+            DeathCause::Unexpected
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -85,7 +147,7 @@ pub async fn run_job(kind: &str, payload: &[u8], options: JobOptions) -> JobEnd 
     command
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
-        .stderr(Stdio::null())
+        .stderr(Stdio::piped())
         .kill_on_drop(true);
     let mut child = match command.spawn() {
         Ok(child) => child,
@@ -93,6 +155,7 @@ pub async fn run_job(kind: &str, payload: &[u8], options: JobOptions) -> JobEnd 
     };
     let stdin = child.stdin.take();
     let stdout = child.stdout.take();
+    let stderr = child.stderr.take();
 
     let work = async {
         let write = async {
@@ -108,10 +171,26 @@ pub async fn run_job(kind: &str, payload: &[u8], options: JobOptions) -> JobEnd 
             }
             out
         };
-        let ((), out) = tokio::join!(write, read);
-        (out, child.wait().await)
+        let read_errors = async {
+            let mut tail: Vec<u8> = Vec::new();
+            if let Some(mut stderr) = stderr {
+                let mut chunk = [0u8; 4096];
+                while let Ok(read) = stderr.read(&mut chunk).await {
+                    if read == 0 {
+                        break;
+                    }
+                    tail.extend_from_slice(&chunk[..read]);
+                    if tail.len() > STDERR_TAIL_BYTES {
+                        tail.drain(..tail.len() - STDERR_TAIL_BYTES);
+                    }
+                }
+            }
+            tail
+        };
+        let ((), out, errors) = tokio::join!(write, read, read_errors);
+        (out, errors, child.wait().await)
     };
-    let (out, status) = match tokio::time::timeout(options.timeout, work).await {
+    let (out, errors, status) = match tokio::time::timeout(options.timeout, work).await {
         Ok(done) => done,
         Err(_) => {
             // Kills and waits, so the caller's slot is free only once the child is gone.
@@ -127,6 +206,7 @@ pub async fn run_job(kind: &str, payload: &[u8], options: JobOptions) -> JobEnd 
                 started,
                 crashed: true,
                 error: Some(error.to_string()),
+                memory_mb: options.memory_mb,
                 ..Died::default()
             });
         }
@@ -145,6 +225,8 @@ pub async fn run_job(kind: &str, payload: &[u8], options: JobOptions) -> JobEnd 
         code,
         signal: signal.or((code == Some(134)).then_some(SIGABRT)),
         error: None,
+        stderr: (!errors.is_empty()).then(|| String::from_utf8_lossy(&errors).into_owned()),
+        memory_mb: options.memory_mb,
     })
 }
 

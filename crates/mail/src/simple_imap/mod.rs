@@ -148,6 +148,9 @@ pub struct SimpleImapService {
     pub(crate) search_budget: Duration,
     /// Testing: replaces a MOVE's own bound (`BULK_ITEM_TIMEOUT_MS`, `BULK_BATCH_TIMEOUT_MS`).
     move_timeout: Option<Duration>,
+    /// Testing: replaces the PDF reader's own time limit (`PDF_EXTRACTION_TIMEOUT`); held in a lock so a test can set it
+    /// on a service the dispatcher already shares.
+    pub(crate) pdf_timeout: StdMutex<Option<Duration>>,
     /// A connection idle this long gets a NOOP, so Bridge keeps the warm session (`conn` is index 0, then the pool).
     keepalive: Duration,
     keepalive_started: Vec<AtomicBool>,
@@ -442,6 +445,7 @@ impl SimpleImapService {
             copy_source: StdMutex::new(None),
             search_budget: Duration::from_millis(SEARCH_ALL_FOLDERS_BUDGET_MS),
             move_timeout: None,
+            pdf_timeout: StdMutex::new(None),
             keepalive: Duration::from_millis(KEEPALIVE_MS),
             keepalive_started: (0..=labels::LABEL_POOL_SIZE + 1)
                 .map(|_| AtomicBool::new(false))
@@ -533,6 +537,15 @@ impl SimpleImapService {
     #[cfg(feature = "testing")]
     pub fn set_move_timeout(&mut self, timeout: Duration) {
         self.move_timeout = Some(timeout);
+    }
+
+    /// Testing: the PDF reader's time limit, to reach its timeout with a small file.
+    #[cfg(feature = "testing")]
+    pub fn set_pdf_timeout(&self, timeout: Duration) {
+        *self
+            .pdf_timeout
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(timeout);
     }
 
     /// A MOVE's bound in ms: `default`, unless a test set another.
