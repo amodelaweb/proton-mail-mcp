@@ -1491,3 +1491,71 @@ async fn searches_answer_while_a_large_index_write_runs() {
         "the searches waited for the write to finish"
     );
 }
+
+/// A message the background sync indexed is read from the local store: no Bridge round trip, so a folder Bridge opens
+/// slowly (All Mail's ~20 s) costs nothing (ADR-039). After this process changes mail, reads go to Bridge until the
+/// next sync, so they never show a stale flag.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_indexed_message_is_read_from_the_local_store() {
+    let mut folders = inbox(vec![message(3, "Itinerary", "a@x.com")]);
+    folders.push((
+        "All Mail".into(),
+        pmb_mail::testing::fake_bridge::FakeFolder::new(
+            9,
+            vec![message(3, "Itinerary", "a@x.com")],
+        ),
+    ));
+    let rig = Rig::start(vec![("owner@example.com", folders)]).await;
+    for folder in ["INBOX", "All Mail"] {
+        let synced = rig.call("sync_emails", json!({ "folder": folder })).await;
+        assert!(!synced.error, "{}", synced.text);
+    }
+    let bridge = &rig.bridges[0];
+    for _ in 0..2 {
+        bridge.delay_next("EXAMINE \"All Mail\"", 20_000);
+        bridge.delay_next("EXAMINE \"INBOX\"", 20_000);
+    }
+    let before = bridge.commands().len();
+    let inbox_id = pmb_core::helpers::create_email_id("INBOX", 3, Some("1"));
+    let view_id = pmb_core::helpers::create_email_id("All Mail", 3, Some("9"));
+    for id in [&inbox_id, &view_id] {
+        let started = std::time::Instant::now();
+        let read = rig.call("get_email_by_id", json!({ "emailId": id })).await;
+        assert!(!read.error, "{id}: {}", read.text);
+        let detail = read.json.unwrap();
+        assert_eq!(detail["subject"], "Itinerary");
+        assert_eq!(detail["id"], inbox_id.as_str(), "{detail}");
+        assert!(
+            detail["text"].as_str().unwrap().contains("Body of mail 3"),
+            "{detail}"
+        );
+        eprintln!("{id}: {:?}", started.elapsed());
+    }
+    let reads: Vec<String> = bridge.commands()[before..]
+        .iter()
+        .filter(|c| c.contains("FETCH") || c.starts_with("EXAMINE") || c.starts_with("SELECT"))
+        .cloned()
+        .collect();
+    assert!(reads.is_empty(), "Bridge was asked: {reads:?}");
+
+    // A change made here: the next read asks Bridge, and sees it.
+    bridge.state().delays.clear();
+    let marked = rig
+        .call(
+            "mark_email_read",
+            json!({ "emailId": inbox_id, "isRead": true }),
+        )
+        .await;
+    assert!(!marked.error, "{}", marked.text);
+    let before = bridge.commands().len();
+    let read = rig
+        .call("get_email_by_id", json!({ "emailId": inbox_id }))
+        .await;
+    assert_eq!(read.json.unwrap()["isRead"], true);
+    assert!(
+        bridge.commands()[before..]
+            .iter()
+            .any(|c| c.contains("FETCH")),
+        "read from Bridge after a change"
+    );
+}

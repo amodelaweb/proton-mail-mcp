@@ -22,8 +22,8 @@ use pmb_core::regular_file::read_regular_file;
 use pmb_core::types::{
     ActionableThreadSummary, EmailAddress, EmailSummary, FolderInfo, IndexFolderStatus,
     IndexHistoryEntry, LocalIndexStatus, MailboxLabel, MailboxLabelType, MailboxMessage,
-    MailboxSyncCheckpoint, PendingOn, ProtonMailConfig, SearchEmailsInput, SyncStrategy,
-    ThreadDetail, VolumeTrendPoint,
+    MailboxSyncCheckpoint, PendingOn, ProtonMailConfig, SearchEmailsInput, StoredBody,
+    SyncStrategy, ThreadDetail, VolumeTrendPoint,
 };
 use rusqlite::functions::FunctionFlags;
 use rusqlite::types::{Value as SqlValue, ValueRef};
@@ -556,6 +556,65 @@ fn refresh_labels(db: &Connection, message_ids: &[String]) -> rusqlite::Result<(
         }
     }
     Ok(())
+}
+
+/// The most content (text, HTML and headers, as JSON before compression) the local store keeps of one message: a
+/// larger one is read from Bridge (ADR-039).
+pub const MAX_STORED_CONTENT_BYTES: usize = 2 << 20;
+
+fn write_content(db: &Connection, email_id: &str, stored: &StoredBody) -> rusqlite::Result<()> {
+    let json = serde_json::to_vec(&json!({
+        "text": stored.text, "html": stored.html, "headers": stored.headers,
+    }))
+    .unwrap_or_default();
+    if json.is_empty() || json.len() > MAX_STORED_CONTENT_BYTES {
+        db.prepare_cached("DELETE FROM message_store WHERE email_id = ?")?
+            .execute([email_id])?;
+        return Ok(());
+    }
+    let mut compressed = Vec::new();
+    {
+        // Quality 5: a tenth of the time of the densest setting for most of its size (ADR-039).
+        let mut writer = brotli::CompressorWriter::new(&mut compressed, 4096, 5, 22);
+        let _ = std::io::Write::write_all(&mut writer, &json);
+    }
+    db.prepare_cached(
+        "INSERT INTO message_store (email_id, content) VALUES (?, ?)
+         ON CONFLICT(email_id) DO UPDATE SET content = excluded.content",
+    )?
+    .execute(params![email_id, compressed])?;
+    Ok(())
+}
+
+fn read_stored_body(db: &Connection, email_id: &str) -> rusqlite::Result<Option<StoredBody>> {
+    let Some(compressed): Option<Vec<u8>> = db
+        .prepare_cached("SELECT content FROM message_store WHERE email_id = ?")?
+        .query_row([email_id], |row| row.get(0))
+        .optional()?
+    else {
+        return Ok(None);
+    };
+    let mut json = Vec::new();
+    if std::io::Read::read_to_end(
+        &mut brotli::Decompressor::new(&compressed[..], 4096),
+        &mut json,
+    )
+    .is_err()
+    {
+        return Ok(None);
+    }
+    let Ok(Value::Object(mut value)) = serde_json::from_slice::<Value>(&json) else {
+        return Ok(None);
+    };
+    let text = |v: Option<Value>| v.and_then(|v| v.as_str().map(str::to_owned));
+    Ok(Some(StoredBody {
+        text: text(value.remove("text")),
+        html: text(value.remove("html")),
+        headers: match value.remove("headers") {
+            Some(Value::Object(headers)) => headers,
+            _ => Map::new(),
+        },
+    }))
 }
 
 // The row's rowid is the message's rowid in `messages`, so replacing or deleting it is a key lookup (the delete
@@ -1374,6 +1433,39 @@ impl LocalIndexService {
     }
 
     /// One indexed message by its id.
+    /// A message as the local store holds it: its summary as of its folder's last sync, its stored content, and when
+    /// that sync ran (epoch ms). `None` when it is not indexed or its content is not stored (synced before ADR-039, or
+    /// too large).
+    pub fn get_stored_email(
+        &self,
+        email_id: &str,
+    ) -> Result<Option<(EmailSummary, StoredBody, Option<i64>)>> {
+        self.with_read_session(|s| {
+            let Some(content) = read_stored_body(s.db, email_id)? else {
+                return Ok(None);
+            };
+            let Some(summary) = emails_query(
+                s.db,
+                "SELECT * FROM messages WHERE email_id = ?",
+                &[SqlValue::Text(email_id.to_owned())],
+            )?
+            .into_iter()
+            .next() else {
+                return Ok(None);
+            };
+            let synced_at: Option<String> =
+                s.db.prepare_cached("SELECT last_sync_at FROM sync_state WHERE folder = ?")?
+                    .query_row([&summary.folder], |row| row.get(0))
+                    .optional()?
+                    .flatten();
+            let synced_at = synced_at
+                .as_deref()
+                .and_then(parse_js_date)
+                .map(|at| at.timestamp_millis());
+            Ok(Some((summary, content, synced_at)))
+        })
+    }
+
     pub fn get_indexed_email(&self, email_id: &str) -> Result<Option<EmailSummary>> {
         self.with_read_session(|s| {
             Ok(emails_query(
@@ -2081,6 +2173,10 @@ impl Session<'_> {
                     |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
                 )?;
 
+            // Like the longer text, the content is kept when a flags-only sync brings none.
+            if let Some(stored) = email.stored_body.as_deref() {
+                write_content(&tx, &email.id, stored)?;
+            }
             // The key and full-text row carry the labels the views give it as well (ADR-038).
             let email = &EmailSummary {
                 labels: merged_labels(email.labels.clone(), json_array(view_labels.as_deref())),

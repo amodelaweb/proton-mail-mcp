@@ -124,6 +124,11 @@ pub(crate) const SIDE_TABLES_SQL: &str = r"
         PRIMARY KEY (folder, uid)
       ) WITHOUT ROWID;
       CREATE INDEX IF NOT EXISTS idx_view_rows_message_id ON view_rows(message_id);
+      -- A message's text, HTML and headers, brotli-compressed JSON (ADR-039): a read answers from here without Bridge.
+      CREATE TABLE IF NOT EXISTS message_store (
+        email_id TEXT PRIMARY KEY REFERENCES messages(email_id) ON DELETE CASCADE,
+        content BLOB NOT NULL
+      );
     ";
 
 /// The reply graph (ADR-009): one node per physical message (its copies in several folders are one node, keyed as
@@ -364,6 +369,7 @@ pub(crate) fn row_to_email_summary(row: &Row<'_>) -> rusqlite::Result<EmailSumma
         ),
         is_automated: row.get::<_, Option<i64>>("is_automated")?.map(|v| v != 0),
         delivered_to: text("delivered_to")?,
+        stored_body: None,
     })
 }
 

@@ -16,6 +16,7 @@ serde_json.workspace = true
 thiserror.workspace = true
 indexmap.workspace = true
 regex.workspace = true
+brotli.workspace = true
 
 [dev-dependencies]
 cpu-time = "1"

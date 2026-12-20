@@ -742,4 +742,15 @@ impl pmb_mail::simple_imap::CopySource for IndexCopies {
     fn real_copy(&self, view_id: &str, message_id: Option<&str>) -> Option<String> {
         self.0.real_copy_of(view_id, message_id).ok().flatten()
     }
+
+    fn stored_email(
+        &self,
+        email_id: &str,
+    ) -> Option<(
+        pmb_core::types::EmailSummary,
+        pmb_core::types::StoredBody,
+        Option<i64>,
+    )> {
+        self.0.get_stored_email(email_id).ok().flatten()
+    }
 }

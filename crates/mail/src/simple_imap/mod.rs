@@ -22,7 +22,7 @@ use async_imap::imap_proto::{AttributeValue, MailboxDatum, Response};
 use async_imap::types::UnsolicitedResponse;
 use indexmap::IndexMap;
 use pmb_core::logger::logger;
-use pmb_core::types::{EmailSummary, FolderInfo, ProtonMailConfig};
+use pmb_core::types::{EmailDetail, EmailSummary, FolderInfo, HtmlBody, ProtonMailConfig};
 use serde::Serialize;
 use serde_json::{Value, json};
 use tokio::sync::{Mutex, MutexGuard, Notify, watch};
@@ -117,6 +117,8 @@ struct State {
     last_flag_sweep_at: HashMap<String, i64>,
     /// How long each folder's last SELECT or EXAMINE took (ms), or the bound it ran past: a read allows twice that.
     open_ms: HashMap<String, u64>,
+    /// When this process last changed mail (epoch ms): the local store answers reads only from folders synced after.
+    last_write_ms: i64,
 }
 
 type IdleWatch = watch::Receiver<Option<Result<IdleResult>>>;
@@ -400,6 +402,14 @@ pub fn note_phase(phase: fn(&CallPhases) -> &AtomicU64, elapsed: Duration) {
 pub trait CopySource: Send + Sync {
     /// The id of `view_id`'s copy in a real folder, by its Message-ID when known.
     fn real_copy(&self, view_id: &str, message_id: Option<&str>) -> Option<String>;
+    /// The message as the local store holds it (summary as of its folder's last sync, its content, and when that
+    /// sync ran, epoch ms), so a read needs no Bridge (ADR-039). `None`: read it from Bridge.
+    fn stored_email(
+        &self,
+        _email_id: &str,
+    ) -> Option<(EmailSummary, pmb_core::types::StoredBody, Option<i64>)> {
+        None
+    }
 }
 
 pub(crate) struct PendingGuard<'a>(&'a AtomicUsize);
@@ -909,6 +919,40 @@ impl SimpleImapService {
 
     /// The id a read of `email_id` uses: a view id's copy in a real folder when one is known (by the Message-ID this
     /// service saw for it, or the index's), otherwise `email_id`.
+    /// `email_id` (resolved to its real copy) as an EmailDetail from the local store, when it holds it.
+    pub(crate) fn stored_detail(&self, email_id: &str) -> Option<EmailDetail> {
+        let asked = pmb_core::helpers::parse_email_id(email_id).ok()?;
+        let resolved = self.read_id_for(email_id, &asked.folder);
+        let source = self
+            .copy_source
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()?;
+        let (summary, stored, synced_at) = source.stored_email(&resolved)?;
+        // As fresh as a live read: its folder synced since this process last changed mail, and recently (a server
+        // whose background sync is off reads from Bridge).
+        let synced_at = synced_at?;
+        let last_write = self.state().last_write_ms;
+        if synced_at <= last_write || now_ms() - synced_at > STORED_READ_MAX_AGE_MS {
+            return None;
+        }
+        let text = stored
+            .text
+            .or_else(|| pmb_core::helpers::html_to_markdown(stored.html.as_deref()));
+        let detail = EmailDetail {
+            text: self.maybe_shorten_links(text),
+            html: Some(match stored.html {
+                Some(html) => HtmlBody::Html(html),
+                None => HtmlBody::Absent(false),
+            }),
+            headers: stored.headers,
+            labels_complete: None,
+            summary,
+        };
+        self.cache_message(&detail.summary);
+        Some(detail)
+    }
+
     pub(crate) fn read_id_for(&self, email_id: &str, folder: &str) -> String {
         if !is_virtual_mail_view(folder, None) {
             return email_id.to_owned();
@@ -940,7 +984,9 @@ impl SimpleImapService {
     }
 
     pub(crate) fn uncache_message(&self, email_id: &str) -> Option<EmailSummary> {
-        self.state().message_cache.shift_remove(email_id)
+        let mut state = self.state();
+        state.last_write_ms = now_ms();
+        state.message_cache.shift_remove(email_id)
     }
 
     pub(crate) fn update_cached_message(
@@ -948,13 +994,17 @@ impl SimpleImapService {
         email_id: &str,
         update: impl FnOnce(&mut EmailSummary),
     ) {
-        if let Some(cached) = self.state().message_cache.get_mut(email_id) {
+        let mut state = self.state();
+        state.last_write_ms = now_ms();
+        if let Some(cached) = state.message_cache.get_mut(email_id) {
             update(cached);
         }
     }
 
     pub(crate) fn invalidate_folder_counts(&self) {
-        self.state().folder_cache = None;
+        let mut state = self.state();
+        state.folder_cache = None;
+        state.last_write_ms = now_ms();
     }
 
     pub(crate) fn invalidate_folders(&self) {

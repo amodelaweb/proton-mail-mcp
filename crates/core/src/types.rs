@@ -319,6 +319,19 @@ pub struct EmailSummary {
     pub is_automated: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub delivered_to: Option<String>,
+    /// The message's content, for the local store only (ADR-039): set by a sync that read the source, never returned
+    /// by a tool.
+    #[serde(skip)]
+    pub stored_body: Option<Box<StoredBody>>,
+}
+
+/// What the local store keeps of a message beyond its summary, so a read needs no Bridge (ADR-039): the plain text
+/// part, the HTML part and every header. Attachments are not kept; their list is in the summary.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct StoredBody {
+    pub text: Option<String>,
+    pub html: Option<String>,
+    pub headers: serde_json::Map<String, Value>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

@@ -2215,6 +2215,7 @@ dependencies = [
 name = "pmb-index"
 version = "1.5.7"
 dependencies = [
+ "brotli",
  "cpu-time",
  "indexmap",
  "pmb-core",
