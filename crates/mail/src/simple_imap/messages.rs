@@ -34,6 +34,8 @@ pub(crate) const FETCH_DETAIL: &str =
     "(UID FLAGS ENVELOPE INTERNALDATE RFC822.SIZE BODYSTRUCTURE BODY.PEEK[])";
 const FETCH_INDEX: &str = FETCH_SUMMARY;
 // The automated-mail signals and Delivered-To ride along in the same FETCH as the source: no extra round trip.
+/// A view's window: the UID and Message-ID (in the envelope) of each message, no body.
+const FETCH_VIEW: &str = "(UID FLAGS ENVELOPE)";
 const FETCH_INDEX_DETAIL: &str = "(UID FLAGS ENVELOPE INTERNALDATE RFC822.SIZE BODYSTRUCTURE BODY.PEEK[HEADER.FIELDS (List-Unsubscribe List-Id Precedence Auto-Submitted X-Auto-Response-Suppress Delivered-To)] BODY.PEEK[])";
 const FETCH_DATES: &str = "(UID INTERNALDATE)";
 
@@ -3370,8 +3372,18 @@ impl SimpleImapService {
                 Vec::new(),
             ));
         }
-        // An unchanged window only needs fresh flags: a UID's content never changes.
-        let query = if plan.strategy == SyncStrategy::IncrementalWindow {
+        // An unchanged window only needs fresh flags: a UID's content never changes. A view (All Mail, Starred,
+        // Labels/*) holds messages a real folder indexes: which message each UID is is all the index keeps of it
+        // (ADR-038), so its bodies are never fetched.
+        let special_use = self
+            .state()
+            .folder_structure
+            .as_ref()
+            .and_then(|(folders, _)| folders.iter().find(|f| f.path == folder))
+            .and_then(|f| f.special_use.clone());
+        let query = if is_virtual_mail_view(folder, special_use.as_deref()) {
+            FETCH_VIEW
+        } else if plan.strategy == SyncStrategy::IncrementalWindow {
             FETCH_INDEX
         } else {
             FETCH_INDEX_DETAIL
