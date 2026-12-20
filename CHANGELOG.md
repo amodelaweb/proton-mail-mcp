@@ -1,5 +1,18 @@
 # Changelog
 
+## [1.5.6](https://github.com/amodelaweb/proton-mail-mcp/compare/v1.5.5...v1.5.6) (2026-12-20)
+
+
+### 🐛 Bug Fixes
+
+* bound memory, forward reads, listing ids ([#78](https://github.com/amodelaweb/proton-mail-mcp/issues/78)) ([2391055](https://github.com/amodelaweb/proton-mail-mcp/commit/239105584633bee66fa0e3bfe074fec599a48d38))
+
+
+### ⚡ Performance
+
+* index reads never wait for writes ([#80](https://github.com/amodelaweb/proton-mail-mcp/issues/80)) ([a0ac3b6](https://github.com/amodelaweb/proton-mail-mcp/commit/a0ac3b6bf23e328fb4e18404327cae0e3d3db190))
+* keep thread ranking stats with the graph ([#81](https://github.com/amodelaweb/proton-mail-mcp/issues/81)) ([9ed9014](https://github.com/amodelaweb/proton-mail-mcp/commit/9ed901471771dce0fba60f3e0fa4604d80f00bae))
+
 ## [1.5.5](https://github.com/amodelaweb/proton-mail-mcp/compare/v1.5.4...v1.5.5) (2026-12-20)
 
 
