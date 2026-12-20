@@ -135,6 +135,44 @@ pub struct OcrInfo {
     pub truncated: bool,
 }
 
+/// Why get_attachment_text gave no text (ADR-033).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum ExtractionFailureKind {
+    /// Over a size limit (PROTONMAIL_PDF_MAX_MB, the OCR image limit, the plain-text limit).
+    TooLarge,
+    /// The reader ran past its time limit.
+    Timeout,
+    /// The reader ran past its memory limit.
+    MemoryLimit,
+    /// The reader crashed.
+    Crashed,
+    /// Password-protected.
+    Encrypted,
+    /// Damaged, or not what its type says.
+    Damaged,
+    /// No text in it: a scan without OCR, or OCR found none.
+    NoText,
+    /// OCR failed.
+    OcrFailed,
+    /// Too many documents being read at once.
+    Busy,
+    /// A format with no text reader.
+    Unsupported,
+}
+
+/// What get_attachment_text says when it cannot give the text: the attachment itself is then the way to read it.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ExtractionFailure {
+    pub kind: ExtractionFailureKind,
+    /// One sentence for the user, with the numbers: "The PDF is 34.0 MB, over the 10 MB limit ...".
+    pub reason: String,
+    /// PDFs: whether reading fewer pages (fromPage/toPage) could work.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub paging: Option<String>,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AttachmentTextResult {
@@ -148,6 +186,12 @@ pub struct AttachmentTextResult {
     pub document: Option<DocumentInfo>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub ocr: Option<OcrInfo>,
+    /// Set instead of `text` when the text could not be extracted.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub failure: Option<ExtractionFailure>,
+    /// With `failure`: the attachment's bytes, so the caller can hand the file over without fetching it again.
+    #[serde(skip)]
+    pub content: Vec<u8>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -416,11 +460,21 @@ impl SimpleImapService {
         email_id: &str,
         attachment_id: &str,
     ) -> Result<AttachmentTextResult> {
-        self.get_attachment_text_pages(email_id, attachment_id, PageRange::default())
-            .await
+        let result = self
+            .get_attachment_text_pages(email_id, attachment_id, PageRange::default())
+            .await?;
+        match &result.failure {
+            Some(failure) => Err(MailError::failed(format!(
+                "Cannot extract text from attachment {attachment_id}: {} Use get_attachment_content or save_attachment instead.",
+                failure.reason
+            ))),
+            None => Ok(result),
+        }
     }
 
-    /// [`Self::get_attachment_text`] for the PDF pages in `pages`; other formats ignore it.
+    /// [`Self::get_attachment_text`] for the PDF pages in `pages`; other formats ignore it. When the text cannot be
+    /// extracted the answer is `Ok` with [`AttachmentTextResult::failure`] and the attachment's bytes; `Err` is for
+    /// what the caller got wrong (an unknown attachment, a page past the end) and for an empty attachment.
     pub async fn get_attachment_text_pages(
         &self,
         email_id: &str,
@@ -428,7 +482,11 @@ impl SimpleImapService {
         pages: PageRange,
     ) -> Result<AttachmentTextResult> {
         let attachment = self.get_parsed_attachment(email_id, attachment_id).await?;
-        let has_content = !attachment.content.is_empty();
+        if attachment.content.is_empty() {
+            return Err(MailError::failed(format!(
+                "Cannot extract text from attachment {attachment_id}: the attachment is empty."
+            )));
+        }
         let content_type = attachment
             .summary
             .content_type
@@ -443,27 +501,58 @@ impl SimpleImapService {
             pdf: None,
             document: None,
             ocr: None,
+            failure: None,
+            content: Vec::new(),
         };
-        let cannot = |reason: &str| {
-            MailError::failed(format!(
-                "Cannot extract text from attachment {attachment_id}: {reason} Use get_attachment_content or save_attachment instead."
-            ))
+        let failed = |mut result: AttachmentTextResult, failure: ExtractionFailure| {
+            // Which limit or fault, and how large: never the content.
+            logger().warn(
+                "Attachment text extraction failed",
+                "SimpleImapService",
+                Some(json!({
+                    "kind": failure.kind,
+                    "bytes": attachment.content.len(),
+                    "contentType": content_type,
+                })),
+            );
+            result.failure = Some(failure);
+            result.content = attachment.content.clone();
+            Ok(result)
         };
-        if has_content && looks_like_pdf(&attachment.content, content_type.as_deref(), filename) {
-            let (text, pdf) = self
-                .extract_pdf_attachment_text(&attachment.content, attachment_id, pages)
-                .await?;
-            result.text = Some(text);
-            result.pdf = Some(pdf);
-            return Ok(result);
+        let failure = |kind, reason: String| ExtractionFailure {
+            kind,
+            reason,
+            paging: None,
+        };
+        if looks_like_pdf(&attachment.content, content_type.as_deref(), filename) {
+            return match self
+                .extract_pdf_attachment_text(&attachment.content, pages)
+                .await?
+            {
+                Ok((text, pdf)) => {
+                    result.text = Some(text);
+                    result.pdf = Some(pdf);
+                    Ok(result)
+                }
+                Err(pdf_failure) => failed(result, pdf_failure),
+            };
         }
-        if has_content
-            && let Some(kind) = office_kind(&attachment.content, content_type.as_deref(), filename)
-        {
-            let extracted =
-                extract_office_text_async(&attachment.content, kind, OfficeAsyncOptions::default())
-                    .await
-                    .map_err(|error| cannot(&error.message))?;
+        if let Some(kind) = office_kind(&attachment.content, content_type.as_deref(), filename) {
+            let extracted = match extract_office_text_async(
+                &attachment.content,
+                kind,
+                OfficeAsyncOptions::default(),
+            )
+            .await
+            {
+                Ok(extracted) => extracted,
+                Err(error) => {
+                    return failed(
+                        result,
+                        failure(office_failure_kind(error.reason), error.message),
+                    );
+                }
+            };
             result.text = Some(if extracted.truncated {
                 format!(
                     "{}\n\n--- Truncated: the document's text is longer than this ---",
@@ -479,25 +568,43 @@ impl SimpleImapService {
             return Ok(result);
         }
         let ocr_command = self.ocr_command();
-        if let (true, Some(extension), true) = (
+        if let (true, Some(extension)) = (
             self.ocr_enabled(),
             pmb_extract::ocr::ocr_image_extension(content_type.as_deref()),
-            has_content,
         ) {
             if attachment.content.len() > pmb_extract::ocr::OCR_MAX_IMAGE_BYTES {
-                return Err(MailError::failed(format!(
-                    "Cannot extract text from attachment {attachment_id}: the image is larger than {} MB, the limit for OCR. Use get_attachment_content or save_attachment instead.",
-                    pmb_extract::ocr::OCR_MAX_IMAGE_BYTES / (1024 * 1024)
-                )));
+                return failed(
+                    result,
+                    failure(
+                        ExtractionFailureKind::TooLarge,
+                        format!(
+                            "The image is {}, over the {} MB limit for OCR.",
+                            megabytes(attachment.content.len()),
+                            pmb_extract::ocr::OCR_MAX_IMAGE_BYTES / (1024 * 1024)
+                        ),
+                    ),
+                );
             }
-            let ocr =
-                pmb_extract::ocr::ocr_image(ocr_command.as_deref(), &attachment.content, extension)
-                    .await
-                    .map_err(|error| cannot(&error.0))?;
+            let ocr = match pmb_extract::ocr::ocr_image(
+                ocr_command.as_deref(),
+                &attachment.content,
+                extension,
+            )
+            .await
+            {
+                Ok(ocr) => ocr,
+                Err(error) => {
+                    return failed(result, failure(ExtractionFailureKind::OcrFailed, error.0));
+                }
+            };
             if ocr.text.is_empty() {
-                return Err(MailError::failed(format!(
-                    "Cannot extract text from attachment {attachment_id}: OCR found no text in the image. Use get_attachment_content to look at it instead."
-                )));
+                return failed(
+                    result,
+                    failure(
+                        ExtractionFailureKind::NoText,
+                        "OCR found no text in the image.".into(),
+                    ),
+                );
             }
             result.text = Some(ocr.text);
             result.ocr = Some(OcrInfo {
@@ -506,44 +613,54 @@ impl SimpleImapService {
             return Ok(result);
         }
         let Some(text) = Self::extract_attachment_text(&attachment) else {
-            let reason = if attachment.content.is_empty() {
-                "the attachment is empty".to_owned()
-            } else if attachment.content.len() > MAX_ATTACHMENT_TEXT_BYTES {
-                format!("it exceeds the {MAX_ATTACHMENT_TEXT_BYTES} byte text-extraction limit")
+            let unreadable = if attachment.content.len() > MAX_ATTACHMENT_TEXT_BYTES {
+                failure(
+                    ExtractionFailureKind::TooLarge,
+                    format!(
+                        "It is {}, over the {} KB limit for plain-text extraction.",
+                        megabytes(attachment.content.len()),
+                        MAX_ATTACHMENT_TEXT_BYTES / 1024
+                    ),
+                )
             } else {
-                format!(
-                    "its content type ({}) is not a supported text format",
-                    attachment
-                        .summary
-                        .content_type
-                        .as_deref()
-                        .unwrap_or("unknown")
+                failure(
+                    ExtractionFailureKind::Unsupported,
+                    format!(
+                        "Its content type ({}) is not a format text can be extracted from.",
+                        attachment
+                            .summary
+                            .content_type
+                            .as_deref()
+                            .unwrap_or("unknown")
+                    ),
                 )
             };
-            return Err(MailError::failed(format!(
-                "Cannot extract text from attachment {attachment_id}: {reason}. Use get_attachment_content or save_attachment instead."
-            )));
+            return failed(result, unreadable);
         };
         result.text = Some(text);
         Ok(result)
     }
 
+    /// The text of the PDF pages in `pages`, or why not. `Err` only for a page past the end.
     async fn extract_pdf_attachment_text(
         &self,
         content: &[u8],
-        attachment_id: &str,
         pages: PageRange,
-    ) -> Result<(String, PdfInfo)> {
+    ) -> Result<Result<(String, PdfInfo), ExtractionFailure>> {
         let max_mb = self
             .config
             .runtime
             .pdf_max_mb
             .map_or(DEFAULT_PDF_MAX_MB, u64::from);
         if content.len() as u64 > max_mb * 1024 * 1024 {
-            return Err(MailError::failed(format!(
-                "Cannot extract text from attachment {attachment_id}: the PDF is {:.1} MB, above the {max_mb} MB limit for PDF text extraction (PROTONMAIL_PDF_MAX_MB): every call reads the whole file, whatever its pages. Get the file itself with get_attachment_content (asFile: true, or its downloadUrl).",
-                content.len() as f64 / (1024.0 * 1024.0)
-            )));
+            return Ok(Err(ExtractionFailure {
+                kind: ExtractionFailureKind::TooLarge,
+                reason: format!(
+                    "The PDF is {}, over the {max_mb} MB limit for PDF text extraction (PROTONMAIL_PDF_MAX_MB).",
+                    megabytes(content.len())
+                ),
+                paging: Some("No: every call reads the whole file, whatever its pages.".into()),
+            }));
         }
         let max_pages = self
             .config
@@ -560,12 +677,16 @@ impl SimpleImapService {
             .max(1);
         let ocr_command = self.ocr_command();
         let ocr = self.ocr_enabled();
-        let result = extract_pdf_text(
+        let timeout = *self
+            .pdf_timeout
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let result = match extract_pdf_text(
             content,
             PdfTextOptions {
                 first_page,
                 max_pages: Some(read_pages),
-                timeout: None,
+                timeout,
                 ocr_pages: if ocr {
                     pmb_extract::ocr::OCR_MAX_PDF_PAGES
                 } else {
@@ -574,15 +695,44 @@ impl SimpleImapService {
             },
         )
         .await
-        .map_err(|error| {
-            if error.reason == pmb_extract::pdf_text::PdfTextErrorReason::OutOfRange {
-                return MailError::failed(error.message);
+        {
+            Ok(result) => result,
+            Err(error) => {
+                use pmb_extract::pdf_text::PdfTextErrorReason as Reason;
+                let kind = match error.reason {
+                    Reason::OutOfRange => return Err(MailError::failed(error.message)),
+                    Reason::Encrypted => ExtractionFailureKind::Encrypted,
+                    Reason::Invalid => ExtractionFailureKind::Damaged,
+                    Reason::NoTextLayer => ExtractionFailureKind::NoText,
+                    Reason::Timeout => ExtractionFailureKind::Timeout,
+                    Reason::Busy => ExtractionFailureKind::Busy,
+                    Reason::MemoryLimit => ExtractionFailureKind::MemoryLimit,
+                    Reason::Crashed => ExtractionFailureKind::Crashed,
+                };
+                // Time and memory grow with the pages read (and their scans); opening the file does not.
+                let paging = matches!(
+                    kind,
+                    ExtractionFailureKind::Timeout
+                        | ExtractionFailureKind::MemoryLimit
+                        | ExtractionFailureKind::Crashed
+                )
+                .then(|| {
+                    if read_pages > 1 {
+                        format!(
+                            "Maybe: this call read up to {read_pages} pages from page {}; a smaller range (fromPage, toPage) reads fewer, though every call still opens the whole file.",
+                            first_page + 1
+                        )
+                    } else {
+                        "No: this call read a single page.".to_owned()
+                    }
+                });
+                return Ok(Err(ExtractionFailure {
+                    kind,
+                    reason: error.message,
+                    paging,
+                }));
             }
-            MailError::failed(format!(
-                "Cannot extract text from attachment {attachment_id}: {} Use get_attachment_content or save_attachment instead.",
-                error.message
-            ))
-        })?;
+        };
         let mut pdf = PdfInfo {
             total_pages: result.total_pages,
             from_page: result.first_page + 1,
@@ -596,10 +746,10 @@ impl SimpleImapService {
         let (true, Some(page_texts), Some(images)) =
             (ocr, result.page_texts.clone(), result.page_images.clone())
         else {
-            return Ok((result.text, pdf));
+            return Ok(Ok((result.text, pdf)));
         };
         if images.is_empty() {
-            return Ok((result.text, pdf));
+            return Ok(Ok((result.text, pdf)));
         }
         let mut page_texts = page_texts;
         let has_text_layer = page_texts.iter().any(|t| !t.trim().is_empty());
@@ -616,22 +766,25 @@ impl SimpleImapService {
                     // Pages with a text layer are still worth returning; a scan-only PDF has nothing without OCR.
                     if has_text_layer {
                         pdf.ocr_error = Some(error.0);
-                        return Ok((result.text, pdf));
+                        return Ok(Ok((result.text, pdf)));
                     }
-                    return Err(MailError::failed(format!(
-                        "Cannot extract text from attachment {attachment_id}: the PDF has no text layer and OCR failed. {} Use get_attachment_content or save_attachment instead.",
-                        error.0
-                    )));
+                    return Ok(Err(ExtractionFailure {
+                        kind: ExtractionFailureKind::OcrFailed,
+                        reason: format!("The PDF has no text layer and OCR failed. {}", error.0),
+                        paging: None,
+                    }));
                 }
             }
         }
         if !page_texts.iter().any(|t| !t.trim().is_empty()) {
-            return Err(MailError::failed(format!(
-                "Cannot extract text from attachment {attachment_id}: the PDF has no text layer and OCR found no text in it. Use get_attachment_content or save_attachment instead."
-            )));
+            return Ok(Err(ExtractionFailure {
+                kind: ExtractionFailureKind::NoText,
+                reason: "The PDF has no text layer and OCR found no text in it.".into(),
+                paging: None,
+            }));
         }
         pdf.ocr_pages = Some(images.len());
-        Ok((
+        Ok(Ok((
             format_pdf_page_range(
                 &page_texts,
                 result.first_page,
@@ -639,7 +792,7 @@ impl SimpleImapService {
                 read_pages,
             ),
             pdf,
-        ))
+        )))
     }
 
     /// Bounded text of a message's PDF, Office and image attachments for the index (PROTONMAIL_INDEX_ATTACHMENTS).
@@ -1526,5 +1679,29 @@ fn write_unique(directory: &Path, filename: &str, content: &[u8]) -> Result<Path
             }
             Err(error) => return Err(io_error(error)),
         }
+    }
+}
+/// "34.0 MB", or "512 KB" under one megabyte.
+fn megabytes(bytes: usize) -> String {
+    if bytes < 1024 * 1024 {
+        format!("{} KB", bytes.div_ceil(1024))
+    } else {
+        format!("{:.1} MB", bytes as f64 / (1024.0 * 1024.0))
+    }
+}
+
+fn office_failure_kind(
+    reason: pmb_extract::office_text::OfficeTextErrorReason,
+) -> ExtractionFailureKind {
+    use pmb_extract::office_text::OfficeTextErrorReason as Reason;
+    match reason {
+        Reason::Invalid => ExtractionFailureKind::Damaged,
+        Reason::TooLarge => ExtractionFailureKind::TooLarge,
+        Reason::Unsupported => ExtractionFailureKind::Unsupported,
+        Reason::Empty => ExtractionFailureKind::NoText,
+        Reason::Timeout => ExtractionFailureKind::Timeout,
+        Reason::Busy => ExtractionFailureKind::Busy,
+        Reason::MemoryLimit => ExtractionFailureKind::MemoryLimit,
+        Reason::Crashed => ExtractionFailureKind::Crashed,
     }
 }

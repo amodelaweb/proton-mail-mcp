@@ -871,7 +871,7 @@ async fn get_attachment_text_refuses_a_pdf_above_protonmail_pdf_max_mb_before_pa
     assert!(
         error
             .message
-            .contains("above the 1 MB limit for PDF text extraction (PROTONMAIL_PDF_MAX_MB)"),
+            .contains("The PDF is 1.0 MB, over the 1 MB limit for PDF text extraction (PROTONMAIL_PDF_MAX_MB)."),
         "{}",
         error.message
     );
@@ -895,7 +895,7 @@ async fn without_protonmail_ocr_command_an_image_fails_exactly_as_before() {
     assert!(
         image
             .message
-            .contains("its content type (image/png) is not a supported text format"),
+            .contains("Its content type (image/png) is not a format text can be extracted from."),
         "{}",
         image.message
     );

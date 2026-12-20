@@ -357,7 +357,44 @@ async fn get_attachment_text(ctx: &ToolContext, call: &Call) -> ToolResult {
         .await?;
     result.email_id = ctx.prefixed_id_for(&bundle, &result.email_id);
     let sources = [attachment_source(&result.email_id, &result.attachment)];
-    Ok(create_text_result(&result, false, &sources))
+    let bytes = std::mem::take(&mut result.content);
+    let mut value = serde_json::to_value(&result).unwrap_or(Value::Null);
+    value["extracted"] = json!(result.failure.is_none());
+    if result.failure.is_some() {
+        // Not a dead end: the answer hands over the file itself, and says how to read it.
+        let size = bytes.len();
+        match ctx
+            .accounts
+            .downloads
+            .offer(
+                ctx,
+                &bundle,
+                Source::Bytes(&bytes),
+                result.attachment.filename.as_deref(),
+                &content_type_of(&result.attachment),
+                &call.name,
+            )
+            .await
+        {
+            Ok(offer) => offer.add_to(&mut value),
+            Err(error) => value["downloadError"] = json!(error.to_string()),
+        }
+        value["next"] = if size <= FILE_BLOCK_MAX_BYTES {
+            json!({
+                "tool": "get_attachment_content",
+                "arguments": { "emailId": raw_email_id, "attachmentId": attachment_id, "asFile": true },
+                "why": "Returns the file itself as an embedded resource, which the model reads as a document (layout, scans and forms included).",
+            })
+        } else {
+            json!({
+                "why": format!(
+                    "The file is over the {} MB limit for a file block: open downloadUrl (or downloadPath) instead.",
+                    FILE_BLOCK_MAX_BYTES / (1024 * 1024)
+                ),
+            })
+        };
+    }
+    Ok(create_text_result(&value, false, &sources))
 }
 
 async fn save_attachment(ctx: &ToolContext, call: &Call) -> ToolResult {

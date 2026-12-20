@@ -76,7 +76,7 @@ fn unset(raw: &str) -> bool {
 
 pub const DEFAULT_APPROVAL_TIMEOUT_SECONDS: u32 = 120;
 /// pdf-text's defaults (pmb-extract reads these).
-pub const DEFAULT_PDF_MAX_MB: u32 = 10;
+pub const DEFAULT_PDF_MAX_MB: u32 = 32;
 pub const DEFAULT_PDF_MAX_PAGES: u32 = 50;
 
 pub const ALL_EMAIL_ACTIONS: [EmailAction; 9] = EmailAction::ALL;

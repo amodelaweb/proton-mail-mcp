@@ -15,7 +15,9 @@ use std::time::{Duration, Instant};
 
 use common::*;
 use futures::future::join_all;
-use pmb_extract::child_job::{Died, JobEnd, JobOptions, SIGABRT, run_job};
+use pmb_extract::child_job::{
+    DeathCause, Died, JobEnd, JobOptions, MEMORY_LIMIT_MARKER, SIGABRT, run_job,
+};
 use pmb_extract::office_text::{
     OFFICE_MAX_INPUT_BYTES, OfficeAsyncOptions, OfficeKind, OfficeTextError,
     OfficeTextErrorReason as Reason, extract_office_text, extract_office_text_async,
@@ -67,7 +69,7 @@ fn main() {
         a_read_writes_nothing_to_the_parents_stdout,
         exit_134_is_reported_as_sigabrt,
         a_child_out_of_memory_is_started_crashed_and_signalled,
-        a_reader_out_of_memory_says_too_large_or_complex,
+        a_reader_out_of_memory_says_it_went_past_its_memory_limit,
         unknown_kind_and_echo,
         death_errors_are_described,
         many_concurrent_office_reads_stay_bounded,
@@ -257,7 +259,11 @@ async fn timeout_kills_the_child_and_the_next_read_works() {
         .await
         .expect_err("times out");
     assert_eq!(error.reason, Reason::Timeout);
-    assert!(error.message.contains("took too long"));
+    assert!(
+        error.message.contains("took longer than 20 ms"),
+        "{}",
+        error.message
+    );
     assert_eq!(child_pids(), Vec::<u32>::new());
     let used = children_cpu_time() - started;
     assert!(used < Duration::from_millis(300), "{used:?}");
@@ -386,10 +392,13 @@ async fn a_child_out_of_memory_is_started_crashed_and_signalled() {
     };
     assert!(died.started && died.crashed, "{died:?}");
     assert_eq!(died.signal, Some(SIGABRT), "{died:?}");
+    // Its stderr tells the memory cap from any other abort.
+    assert_eq!(died.cause(), DeathCause::MemoryLimit, "{died:?}");
+    assert_eq!(died.memory_mb, Some(32));
     assert_eq!(child_pids(), Vec::<u32>::new());
 }
 
-async fn a_reader_out_of_memory_says_too_large_or_complex() {
+async fn a_reader_out_of_memory_says_it_went_past_its_memory_limit() {
     // A 30 MB document.xml of one-letter paragraphs: inside the unzip budget and under the text limit.
     let docx = build_docx(&"<w:p><w:t>a</w:t></w:p>".repeat(1_300_000));
     let normal = extract_office_text_async(&docx, OfficeKind::Docx, opts(None))
@@ -403,9 +412,10 @@ async fn a_reader_out_of_memory_says_too_large_or_complex() {
     let error = extract_office_text_async(&docx, OfficeKind::Docx, capped)
         .await
         .expect_err("out of memory");
+    assert_eq!(error.reason, Reason::MemoryLimit);
     assert_eq!(
         error.message,
-        "The document is too large or complex to read."
+        "The document reader went past its 8 MB memory limit."
     );
 }
 
@@ -434,6 +444,14 @@ async fn death_errors_are_described() {
         code: Some(0),
         signal: None,
         error: None,
+        stderr: None,
+        memory_mb: Some(512),
+    };
+    let aborted = Died {
+        crashed: true,
+        code: None,
+        signal: Some(SIGABRT),
+        ..base.clone()
     };
     let cases = [
         (
@@ -445,22 +463,27 @@ async fn death_errors_are_described() {
         ),
         (
             Died {
-                crashed: true,
-                code: None,
-                signal: Some(SIGABRT),
-                ..base.clone()
+                stderr: Some(format!("{MEMORY_LIMIT_MARKER}\n")),
+                ..aborted.clone()
             },
-            "too large or complex",
+            "went past its 512 MB memory limit",
         ),
         (
             Died {
-                crashed: true,
+                stderr: Some("memory allocation of 258192640 bytes failed\n".into()),
                 code: Some(134),
-                signal: Some(SIGABRT),
-                ..base.clone()
+                ..aborted.clone()
             },
-            "too large or complex",
+            "went past its 512 MB memory limit",
         ),
+        (
+            Died {
+                stderr: Some("\nthread 'main' has overflowed its stack\nfatal runtime error: stack overflow\n".into()),
+                ..aborted.clone()
+            },
+            "nested too deeply (stack overflow)",
+        ),
+        (aborted.clone(), "crashed (signal 6)"),
         (
             Died {
                 crashed: true,
@@ -480,10 +503,19 @@ async fn death_errors_are_described() {
     for (end, expected) in cases {
         assert!(
             office_death_error(&end).message.contains(expected),
-            "{end:?}"
+            "{end:?}: {}",
+            office_death_error(&end).message
         );
-        assert!(pdf_death_error(&end).message.contains(expected), "{end:?}");
+        assert!(
+            pdf_death_error(&end).message.contains(expected),
+            "{end:?}: {}",
+            pdf_death_error(&end).message
+        );
     }
+    assert_eq!(
+        pdf_death_error(&aborted).reason,
+        PdfTextErrorReason::Crashed
+    );
 }
 
 async fn many_concurrent_office_reads_stay_bounded() {

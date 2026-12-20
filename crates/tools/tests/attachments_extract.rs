@@ -83,6 +83,8 @@ impl Session {
                 &build_xlsx("Costs", "Zebra&#99;ornfield", 42),
             ),
             message_with_attachment(3, "Manual", "long.pdf", "application/pdf", &long_pdf()),
+            message_with_attachment(4, "Report", "big.pdf", "application/pdf", &big_pdf()),
+            message_with_attachment(5, "Locked", "locked.pdf", "application/pdf", &locked_pdf()),
         ];
         let bridge = FakeBridge::start(FakeBridgeOptions {
             accounts: vec![("owner@example.com".into(), "secret".into())],
@@ -290,6 +292,118 @@ async fn a_long_pdf_is_read_whole_in_pages() {
     assert_eq!(backwards.text, "toPage must not be before fromPage.");
 }
 
+/// About 1.4 MB of text over 200 pages: over a 1 MB PROTONMAIL_PDF_MAX_MB.
+fn big_pdf() -> Vec<u8> {
+    let filler = "Quarterly figures, region by region. ".repeat(180);
+    let texts: Vec<String> = (1..=200)
+        .map(|page| format!("Page {page}. {filler}"))
+        .collect();
+    let pages: Vec<&str> = texts.iter().map(String::as_str).collect();
+    let pdf = build_pdf(&pages, false);
+    assert!(pdf.len() > 1024 * 1024, "{} bytes", pdf.len());
+    pdf
+}
+
+fn locked_pdf() -> Vec<u8> {
+    build_pdf(&["Salary statement"], true)
+}
+
+/// A failed extraction is no dead end: the reason, the file through the store, and the call that reads it.
+async fn assert_hands_over(session: &Session, uid: u32, filename: &str, original: &[u8]) -> Value {
+    let email_id = pmb_core::helpers::create_email_id("INBOX", uid, Some("1"));
+    let answer = session
+        .call(
+            "get_attachment_text",
+            json!({ "emailId": email_id, "attachmentId": filename }),
+        )
+        .await;
+    assert!(!answer.error, "{}", answer.text);
+    let body = answer.json.unwrap();
+    assert_eq!(body["extracted"], false, "{body}");
+    assert!(body.get("text").is_none());
+    assert!(body["failure"]["reason"].is_string(), "{body}");
+    assert_eq!(body["filename"], filename);
+    assert_eq!(body["contentType"], "application/pdf");
+    assert_eq!(body["size"], original.len());
+    let path = body["downloadPath"].as_str().unwrap();
+    assert_eq!(
+        std::fs::read(path).unwrap(),
+        original,
+        "the file handed over is the attachment"
+    );
+    assert_eq!(body["next"]["tool"], "get_attachment_content");
+    assert_eq!(body["next"]["arguments"]["asFile"], true);
+    // The follow-up works as given.
+    let file = session
+        .call("get_attachment_content", body["next"]["arguments"].clone())
+        .await;
+    assert!(!file.error, "{}", file.text);
+    let block = file.raw["content"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|c| c["type"] == "resource")
+        .unwrap()
+        .clone();
+    let blob = base64::engine::general_purpose::STANDARD
+        .decode(block["resource"]["blob"].as_str().unwrap())
+        .unwrap();
+    assert_eq!(blob, original);
+    body["failure"].clone()
+}
+
+async fn a_pdf_over_the_size_cap_hands_over_the_file() {
+    let session = Session::start(|runtime| runtime.pdf_max_mb = Some(1)).await;
+    let failure = assert_hands_over(&session, 4, "big.pdf", &big_pdf()).await;
+    assert_eq!(failure["kind"], "too-large");
+    let reason = failure["reason"].as_str().unwrap();
+    assert!(
+        reason.starts_with("The PDF is 1.")
+            && reason.ends_with(
+                " MB, over the 1 MB limit for PDF text extraction (PROTONMAIL_PDF_MAX_MB)."
+            ),
+        "{reason}"
+    );
+    assert_eq!(
+        failure["paging"],
+        "No: every call reads the whole file, whatever its pages."
+    );
+}
+
+async fn a_pdf_read_past_its_time_limit_hands_over_the_file() {
+    let session = Session::start(|_| {}).await;
+    session
+        .dispatcher
+        .context()
+        .primary()
+        .imap
+        .set_pdf_timeout(std::time::Duration::ZERO);
+    let failure = assert_hands_over(&session, 3, "long.pdf", &long_pdf()).await;
+    assert_eq!(failure["kind"], "timeout");
+    assert_eq!(
+        failure["reason"],
+        "Reading the PDF took longer than 0 ms and was stopped."
+    );
+    assert!(
+        failure["paging"]
+            .as_str()
+            .unwrap()
+            .starts_with("Maybe: this call read up to 50 pages from page 1; a smaller range"),
+        "{failure}"
+    );
+}
+
+async fn an_encrypted_pdf_hands_over_the_file() {
+    let session = Session::start(|_| {}).await;
+    let failure = assert_hands_over(&session, 5, "locked.pdf", &locked_pdf()).await;
+    assert_eq!(failure["kind"], "encrypted");
+    assert_eq!(
+        failure["reason"],
+        "The PDF is password-protected, so its text cannot be read."
+    );
+    assert!(failure.get("paging").is_none(), "{failure}");
+}
+
 type Test = fn() -> Pin<Box<dyn Future<Output = ()>>>;
 
 macro_rules! tests {
@@ -308,6 +422,9 @@ fn main() {
         with_index_attachments_the_text_inside_an_xlsx_is_found,
         without_the_setting_the_index_keeps_only_what_it_indexed_before,
         a_long_pdf_is_read_whole_in_pages,
+        a_pdf_over_the_size_cap_hands_over_the_file,
+        a_pdf_read_past_its_time_limit_hands_over_the_file,
+        an_encrypted_pdf_hands_over_the_file,
     ];
     let filter: Vec<String> = std::env::args()
         .skip(1)

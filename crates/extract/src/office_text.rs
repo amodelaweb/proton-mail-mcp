@@ -61,6 +61,10 @@ pub enum OfficeTextErrorReason {
     Empty,
     Timeout,
     Busy,
+    /// The reader went past its memory cap.
+    MemoryLimit,
+    /// The reader crashed (a signal, a stack overflow).
+    Crashed,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error, Serialize, Deserialize)]
@@ -186,7 +190,10 @@ pub async fn extract_office_text_async(
     match run_job(crate::worker::OFFICE_JOB, &payload, job_options).await {
         JobEnd::Timeout => Err(OfficeTextError::new(
             OfficeTextErrorReason::Timeout,
-            "Reading the document took too long and was stopped.",
+            format!(
+                "Reading the document took longer than {} and was stopped.",
+                crate::child_job::describe_duration(job_options.timeout)
+            ),
         )),
         JobEnd::Message(bytes) => match serde_json::from_slice::<OfficeChildMessage>(&bytes) {
             Ok(message) => message,
@@ -202,23 +209,41 @@ pub async fn extract_office_text_async(
 
 /// What to tell the caller when the reader ended without an answer.
 pub fn office_death_error(end: &crate::child_job::Died) -> OfficeTextError {
-    let invalid = |message: String| OfficeTextError::new(OfficeTextErrorReason::Invalid, message);
-    if !end.started {
-        return invalid("The document reader could not start.".into());
+    use crate::child_job::DeathCause;
+    let error = OfficeTextError::new;
+    match end.cause() {
+        DeathCause::NotStarted => error(
+            OfficeTextErrorReason::Invalid,
+            "The document reader could not start.".into(),
+        ),
+        DeathCause::MemoryLimit => error(
+            OfficeTextErrorReason::MemoryLimit,
+            format!(
+                "The document reader went past its {} MB memory limit.",
+                end.memory_mb.unwrap_or(OFFICE_MEMORY_MB)
+            ),
+        ),
+        DeathCause::StackOverflow => error(
+            OfficeTextErrorReason::Crashed,
+            "The document reader crashed: the file is nested too deeply (stack overflow).".into(),
+        ),
+        DeathCause::Signal(signal) => error(
+            OfficeTextErrorReason::Crashed,
+            format!("The document reader crashed (signal {signal})."),
+        ),
+        DeathCause::Failed => error(
+            OfficeTextErrorReason::Invalid,
+            "The document could not be read; the file looks damaged.".into(),
+        ),
+        DeathCause::Unexpected => error(
+            OfficeTextErrorReason::Invalid,
+            format!(
+                "The document reader stopped unexpectedly (exit code {}).",
+                end.code
+                    .map_or_else(|| "null".to_string(), |code| code.to_string())
+            ),
+        ),
     }
-    // Killed by a signal: in practice the abort that follows hitting the memory cap.
-    if end.signal.is_some() {
-        return invalid("The document is too large or complex to read.".into());
-    }
-    if end.crashed {
-        return invalid("The document could not be read; the file looks damaged.".into());
-    }
-    let code = end
-        .code
-        .map_or_else(|| "null".to_string(), |code| code.to_string());
-    invalid(format!(
-        "The document reader stopped unexpectedly (exit code {code})."
-    ))
 }
 
 /// The parse itself, in this process. `extract_office_text_async` runs it in the child.

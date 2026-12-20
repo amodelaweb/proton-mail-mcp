@@ -281,7 +281,7 @@ PROTONMAIL_S3_PREFIX=''               # keys are <prefix>download-links/...
 PROTONMAIL_S3_ACCESS_KEY_ID=''
 PROTONMAIL_S3_SECRET_ACCESS_KEY=''    # or _FILE / _COMMAND, like the Bridge password
 PROTONMAIL_S3_PATH_STYLE='false'      # true for MinIO, Garage and endpoints on an IP address
-PROTONMAIL_PDF_MAX_MB='10'            PROTONMAIL_PDF_MAX_PAGES='50'
+PROTONMAIL_PDF_MAX_MB='32'            PROTONMAIL_PDF_MAX_PAGES='50'   # pages per get_attachment_text call
 PROTONMAIL_OCR='true'                 # built-in OCR for images and scanned PDFs
 PROTONMAIL_OCR_COMMAND=''             # use an external OCR program instead ('<command> <image> stdout', like tesseract)
 PROTONMAIL_PDF_BROWSER=''             # Chrome/Chromium/Edge/Brave, for export_email format "pdf"

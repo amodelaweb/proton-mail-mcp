@@ -8,7 +8,9 @@ use serde::{Deserialize, Serialize};
 
 use crate::child_job::{Died, JobEnd, JobOptions, JobSlots, run_job};
 
-pub const DEFAULT_PDF_MAX_MB: u64 = 10;
+/// Measured on Linux in the 512 MB worker (ADR-033): 32 MB scans of 8 noisy 300 dpi pages and of 23 pages at 400 dpi,
+/// ten of them exported for OCR, read in under 8 s with a peak resident size of 275 and 349 MB.
+pub const DEFAULT_PDF_MAX_MB: u64 = 32;
 pub const DEFAULT_PDF_MAX_PAGES: usize = 50;
 pub const PDF_EXTRACTION_TIMEOUT: Duration = Duration::from_millis(30_000);
 /// A page image larger than this is not decoded for OCR.
@@ -63,6 +65,10 @@ pub enum PdfTextErrorReason {
     Busy,
     /// `first_page` is past the last page.
     OutOfRange,
+    /// The reader went past its memory cap.
+    MemoryLimit,
+    /// The reader crashed (a signal, a stack overflow).
+    Crashed,
 }
 
 /// A PDF that cannot be read as text, with a message meant for the user.
@@ -85,8 +91,8 @@ impl PdfTextError {
         Self::new(
             PdfTextErrorReason::Timeout,
             format!(
-                "Reading the PDF took longer than {} seconds and was stopped.",
-                (timeout.as_millis() as f64 / 1000.0).round()
+                "Reading the PDF took longer than {} and was stopped.",
+                crate::child_job::describe_duration(timeout)
             ),
         )
     }
@@ -209,29 +215,37 @@ pub async fn extract_pdf_text(
 
 /// What to tell the caller when the reader ended without an answer.
 pub fn pdf_death_error(end: &Died) -> PdfTextError {
-    if !end.started {
-        return PdfTextError::new(
+    use crate::child_job::DeathCause;
+    match end.cause() {
+        DeathCause::NotStarted => PdfTextError::new(
             PdfTextErrorReason::Invalid,
             "The PDF reader could not start.",
-        );
-    }
-    // Killed by a signal: in practice the abort that follows hitting the memory cap.
-    if end.signal.is_some() {
-        return PdfTextError::new(
+        ),
+        DeathCause::MemoryLimit => PdfTextError::new(
+            PdfTextErrorReason::MemoryLimit,
+            format!(
+                "The PDF reader went past its {} MB memory limit.",
+                end.memory_mb.unwrap_or(PDF_MEMORY_MB)
+            ),
+        ),
+        DeathCause::StackOverflow => PdfTextError::new(
+            PdfTextErrorReason::Crashed,
+            "The PDF reader crashed: the file's structure is nested too deeply (stack overflow).",
+        ),
+        DeathCause::Signal(signal) => PdfTextError::new(
+            PdfTextErrorReason::Crashed,
+            format!("The PDF reader crashed (signal {signal})."),
+        ),
+        DeathCause::Failed => PdfTextError::damaged(end.error.as_deref()),
+        DeathCause::Unexpected => PdfTextError::new(
             PdfTextErrorReason::Invalid,
-            "The PDF is too large or complex to read.",
-        );
+            format!(
+                "The PDF reader stopped unexpectedly (exit code {}).",
+                end.code
+                    .map_or_else(|| "null".to_string(), |code| code.to_string())
+            ),
+        ),
     }
-    if end.crashed {
-        return PdfTextError::damaged(end.error.as_deref());
-    }
-    let code = end
-        .code
-        .map_or_else(|| "null".to_string(), |code| code.to_string());
-    PdfTextError::new(
-        PdfTextErrorReason::Invalid,
-        format!("The PDF reader stopped unexpectedly (exit code {code})."),
-    )
 }
 
 pub(crate) fn handle_job(payload: &[u8]) -> Vec<u8> {
