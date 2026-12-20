@@ -7,6 +7,7 @@
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 [![Proton Mail MCP on mcprush](https://mcprush.com/badge/amodelaweb-proton-mail-mcp/score.svg)](https://mcprush.com/to/amodelaweb-proton-mail-mcp?ref=badge)
 [![MCP Badge](https://lobehub.com/badge/mcp/amodelaweb-proton-mail-mcp)](https://lobehub.com/mcp/amodelaweb-proton-mail-mcp)
+[![Listed on mcpservers.org](https://mcpservers.org/badge.svg)](https://mcpservers.org/servers/amodelaweb/proton-mail-mcp)
 
 Your Proton Mail, inside Claude. ✉️
 
