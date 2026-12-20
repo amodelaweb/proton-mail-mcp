@@ -567,9 +567,15 @@ fn index_serves(input: &SearchEmailsInput) -> bool {
 /// Whether the index has synced, to the end, every folder a live all-folders search would search: the background sync
 /// indexes only PROTONMAIL_AUTO_SYNC_FOLDER (INBOX and Sent by default), and mail filed elsewhere is not in it.
 async fn index_covers_every_folder(bundle: &Bundle) -> bool {
-    let Ok(folders) = bundle.imap.all_folders_search_scope().await else {
+    let _timer = pmb_mail::simple_imap::PhaseTimer::start(|p| &p.coverage_ms);
+    // The folder list the sync stored, not Bridge's: no LIST on a search's path (ADR-036).
+    let Ok(stored) = on_index(&bundle.index, |index| index.get_folders()).await else {
         return false;
     };
+    let folders = pmb_mail::simple_imap::pure::real_folder_paths(&stored);
+    if folders.is_empty() {
+        return false;
+    }
     let Ok(synced) = on_index(&bundle.index, |index| index.get_sync_checkpoint_map()).await else {
         return false;
     };

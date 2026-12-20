@@ -22,5 +22,5 @@ pub use service::{
     ActionableQuery, ClearResult, DigestQuery, DocumentCategory, DocumentQuery, EmbeddingSource,
     FollowUpQuery, IndexError, IndexFreshness, IndexFreshnessCheck, IntegrityReport,
     LocalIndexService, MeetingPrepQuery, PAGE_CACHE_KIB, PendingFilter, SearchResult,
-    SnapshotInput, ThreadPage, ThreadsQuery,
+    SnapshotInput, ThreadPage, ThreadsQuery, take_lock_wait,
 };

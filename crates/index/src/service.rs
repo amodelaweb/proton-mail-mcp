@@ -2,6 +2,7 @@
 
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering as AtomicOrdering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use indexmap::{IndexMap, IndexSet};
@@ -26,7 +27,7 @@ use pmb_core::types::{
 };
 use rusqlite::functions::FunctionFlags;
 use rusqlite::types::{Value as SqlValue, ValueRef};
-use rusqlite::{Connection, OptionalExtension, named_params, params, params_from_iter};
+use rusqlite::{Connection, OpenFlags, OptionalExtension, named_params, params, params_from_iter};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 
@@ -602,6 +603,16 @@ struct SnapshotLoadOptions {
 /// (tests/index_scale.rs). With no memory map, it is all the memory the index holds whatever its size (ADR-034).
 pub const PAGE_CACHE_KIB: i64 = 64_000;
 
+thread_local! {
+    static LOCK_WAIT: std::cell::Cell<std::time::Duration> = const { std::cell::Cell::new(std::time::Duration::ZERO) };
+}
+
+/// How long this thread waited for an index connection since the last call, and resets it: a caller times its index
+/// work and reports the wait apart (CallPhases' indexWaitMs).
+pub fn take_lock_wait() -> std::time::Duration {
+    LOCK_WAIT.with(|wait| wait.replace(std::time::Duration::ZERO))
+}
+
 /// The local SQLite index of one account. Every method takes the one connection's lock, so snapshot writes are
 /// serialized: the last to commit is the last to have started its write.
 pub struct LocalIndexService {
@@ -610,6 +621,29 @@ pub struct LocalIndexService {
     legacy_index_path: PathBuf,
     log: &'static Logger,
     inner: Mutex<Inner>,
+    /// Read-only connections for queries (ADR-036): in WAL mode they read the last committed state while the writer
+    /// above holds `inner` for a sync's write, so a search never waits for one.
+    readers: Vec<Mutex<Reader>>,
+    /// The writer has opened and migrated the file (readers open only after that).
+    ready: AtomicBool,
+    /// Bumped whenever the writer closes the file (close, clear): readers reopen on their next use.
+    generation: AtomicU64,
+}
+
+/// How many queries run at once beside a write.
+const READERS: usize = 2;
+/// Each reader's page cache, in KiB: the writer keeps the larger one a sync needs.
+const READER_PAGE_CACHE_KIB: i64 = 32_000;
+/// How long a connection waits on a lock SQLite holds (a checkpoint, a recovery) before failing.
+const BUSY_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
+
+#[derive(Default)]
+struct Reader {
+    db: Option<Connection>,
+    generation: u64,
+    // Never moves: this connection does not write, so its thread cache is keyed by data_version alone.
+    write_version: u64,
+    cache: Option<ThreadIndexCache>,
 }
 
 struct Session<'a> {
@@ -632,6 +666,11 @@ impl LocalIndexService {
             config,
             log,
             inner: Mutex::new(Inner::default()),
+            readers: (0..READERS)
+                .map(|_| Mutex::new(Reader::default()))
+                .collect(),
+            ready: AtomicBool::new(false),
+            generation: AtomicU64::new(0),
         }
     }
 
@@ -641,7 +680,79 @@ impl LocalIndexService {
     }
 
     fn lock(&self) -> MutexGuard<'_, Inner> {
-        self.inner.lock().unwrap_or_else(PoisonError::into_inner)
+        let started = std::time::Instant::now();
+        let guard = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
+        LOCK_WAIT.with(|wait| wait.set(wait.get() + started.elapsed()));
+        guard
+    }
+
+    /// A query on a reader connection: never behind a write.
+    fn with_read_session<T>(&self, f: impl FnOnce(&mut Session<'_>) -> Result<T>) -> Result<T> {
+        if !self.ready.load(AtomicOrdering::SeqCst) {
+            // The writer opens the file first: identity check, migrations, graph and full-text rebuilds.
+            self.with_session(|_| Ok(()))?;
+        }
+        let started = std::time::Instant::now();
+        let mut reader = self
+            .readers
+            .iter()
+            .find_map(|reader| reader.try_lock().ok())
+            .unwrap_or_else(|| {
+                self.readers[0]
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+            });
+        LOCK_WAIT.with(|wait| wait.set(wait.get() + started.elapsed()));
+        self.refresh_reader(&mut reader)?;
+        let Reader {
+            db,
+            write_version,
+            cache,
+            ..
+        } = &mut *reader;
+        let Some(db) = db.as_ref() else {
+            // INFALLIBLE: opened just above when missing.
+            unreachable!("a reader connection is open here");
+        };
+        f(&mut Session {
+            svc: self,
+            db,
+            write_version,
+            cache,
+        })
+    }
+
+    /// Opens the file and every reader ahead of the first call, so no call pays for it (run off the request path).
+    pub fn warm(&self) -> Result<()> {
+        self.with_session(|_| Ok(()))?;
+        for reader in &self.readers {
+            self.refresh_reader(&mut reader.lock().unwrap_or_else(PoisonError::into_inner))?;
+        }
+        Ok(())
+    }
+
+    /// (Re)opens a reader that has no connection, or one from before the writer last let the file go.
+    fn refresh_reader(&self, reader: &mut Reader) -> Result<()> {
+        let generation = self.generation.load(AtomicOrdering::SeqCst);
+        if reader.db.is_none() || reader.generation != generation {
+            *reader = Reader {
+                db: Some(self.open_reader()?),
+                generation,
+                ..Reader::default()
+            };
+        }
+        Ok(())
+    }
+
+    fn open_reader(&self) -> Result<Connection> {
+        let db = Connection::open_with_flags(
+            &self.db_path,
+            OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+        )?;
+        register_fold(&db)?;
+        db.busy_timeout(BUSY_TIMEOUT)?;
+        db.pragma_update(None, "cache_size", -READER_PAGE_CACHE_KIB)?;
+        Ok(db)
     }
 
     fn with_session<T>(&self, f: impl FnOnce(&mut Session<'_>) -> Result<T>) -> Result<T> {
@@ -686,25 +797,7 @@ impl LocalIndexService {
             None => {
                 let db = Connection::open(&self.db_path)?;
                 self.chmod_db_files();
-                // SQLite's LOWER() only folds ASCII and LIKE does not ignore accents: compare folded text instead.
-                db.create_scalar_function(
-                    "FOLD",
-                    1,
-                    FunctionFlags::SQLITE_UTF8 | FunctionFlags::SQLITE_DETERMINISTIC,
-                    |ctx| {
-                        Ok(match ctx.get_raw(0) {
-                            ValueRef::Null => None,
-                            ValueRef::Text(text) => {
-                                Some(search_key(&String::from_utf8_lossy(text)))
-                            }
-                            ValueRef::Integer(n) => Some(search_key(&n.to_string())),
-                            ValueRef::Real(n) => Some(search_key(&n.to_string())),
-                            ValueRef::Blob(bytes) => {
-                                Some(search_key(&String::from_utf8_lossy(bytes)))
-                            }
-                        })
-                    },
-                )?;
+                register_fold(&db)?;
                 db
             }
         };
@@ -713,6 +806,7 @@ impl LocalIndexService {
         db.pragma_update_and_check(None, "journal_mode", "WAL", |_| Ok(()))?;
         db.pragma_update(None, "foreign_keys", "ON")?;
         db.pragma_update(None, "synchronous", "NORMAL")?;
+        db.busy_timeout(BUSY_TIMEOUT)?;
         db.pragma_update(None, "cache_size", -PAGE_CACHE_KIB)?;
         // Memory is bounded by the page cache alone (ADR-034): no memory-mapped file, and sorts or temporary
         // B-trees too large for the cache spill to disk.
@@ -749,6 +843,7 @@ impl LocalIndexService {
             session.maybe_import_legacy_index()?;
         }
         inner.initialized = true;
+        self.ready.store(true, AtomicOrdering::SeqCst);
         Ok(())
     }
 
@@ -971,7 +1066,7 @@ impl LocalIndexService {
     /// Messages per day for the last `days` days over the whole index: zero-filled, oldest first, a message in
     /// several folders counted once.
     pub fn get_daily_volume(&self, days: u32) -> Result<Vec<VolumeTrendPoint>> {
-        self.with_session(|s| {
+        self.with_read_session(|s| {
             let today = local_day(now_millis(), None);
             let mut points: IndexMap<String, VolumeTrendPoint> = IndexMap::new();
             for index in (0..i64::from(days)).rev() {
@@ -1021,7 +1116,7 @@ impl LocalIndexService {
 
     /// What the refresh-before-search check needs, without building threads.
     pub fn get_freshness(&self) -> Result<IndexFreshnessCheck> {
-        self.with_session(|s| {
+        self.with_read_session(|s| {
             let snapshot = s.load_folders_and_metadata()?;
             Ok(IndexFreshnessCheck {
                 stored_message_count: count(s.db, "SELECT COUNT(*) AS count FROM messages")?,
@@ -1030,12 +1125,17 @@ impl LocalIndexService {
         })
     }
 
+    /// The folder list the last sync stored (paths, flags, special uses, counts).
+    pub fn get_folders(&self) -> Result<Vec<FolderInfo>> {
+        self.with_read_session(|s| Ok(s.load_folders_and_metadata()?.folders))
+    }
+
     pub fn get_status(&self) -> Result<LocalIndexStatus> {
-        self.with_session(|s| s.get_status())
+        self.with_read_session(|s| s.get_status())
     }
 
     pub fn search(&self, filters: &SearchEmailsInput) -> Result<SearchResult> {
-        self.with_session(|s| s.search(filters, None))
+        self.with_read_session(|s| s.search(filters, None))
     }
 
     /// `search` narrowed by the stored metadata (headers, entities, links, clean body, attachment details).
@@ -1045,7 +1145,7 @@ impl LocalIndexService {
         metadata: &MetadataFilters,
     ) -> Result<SearchResult> {
         let extra = metadata_sql(metadata, fts_match_expr).map_err(IndexError::InvalidFilter)?;
-        self.with_session(|s| s.search(filters, Some(&extra)))
+        self.with_read_session(|s| s.search(filters, Some(&extra)))
     }
 
     /// Stores what was extracted from one message, replacing what was there. False when the message is not indexed.
@@ -1084,17 +1184,17 @@ impl LocalIndexService {
         version: u32,
         limit: usize,
     ) -> Result<Vec<PendingMetadata>> {
-        self.with_session(|s| Ok(pending_metadata(s.db, version, limit)?))
+        self.with_read_session(|s| Ok(pending_metadata(s.db, version, limit)?))
     }
 
     /// The analyzer version that last recorded this message's metadata; None when none did (or it is not indexed).
     pub fn metadata_version(&self, email_id: &str) -> Result<Option<u32>> {
-        self.with_session(|s| Ok(metadata_version(s.db, email_id)?))
+        self.with_read_session(|s| Ok(metadata_version(s.db, email_id)?))
     }
 
     /// (messages whose metadata is from `version` or newer, all indexed messages), for status.
     pub fn metadata_coverage(&self, version: u32) -> Result<(u64, u64)> {
-        self.with_session(|s| Ok(metadata_coverage(s.db, version)?))
+        self.with_read_session(|s| Ok(metadata_coverage(s.db, version)?))
     }
 
     /// Everything stored about one message beyond its summary; None when the message is not indexed.
@@ -1105,7 +1205,7 @@ impl LocalIndexService {
         view_email_id: &str,
         message_id: Option<&str>,
     ) -> Result<Option<String>> {
-        self.with_session(|s| {
+        self.with_read_session(|s| {
             let message_id = match message_id.filter(|m| !m.is_empty()) {
                 Some(found) => Some(found.to_owned()),
                 // By folder and UID: an id written in another form (no UIDVALIDITY or checksum) is the same message.
@@ -1141,7 +1241,7 @@ impl LocalIndexService {
     }
 
     pub fn get_message_metadata(&self, email_id: &str) -> Result<Option<MessageMetadata>> {
-        self.with_session(|s| {
+        self.with_read_session(|s| {
             if !s.is_indexed(email_id)? {
                 return Ok(None);
             }
@@ -1151,7 +1251,7 @@ impl LocalIndexService {
 
     /// One indexed message by its id.
     pub fn get_indexed_email(&self, email_id: &str) -> Result<Option<EmailSummary>> {
-        self.with_session(|s| {
+        self.with_read_session(|s| {
             Ok(emails_query(
                 s.db,
                 "SELECT * FROM messages WHERE email_id = ?",
@@ -1164,7 +1264,7 @@ impl LocalIndexService {
 
     /// The clean body and its links; None when the message is not indexed.
     pub fn get_message_content(&self, email_id: &str) -> Result<Option<EmailContent>> {
-        self.with_session(|s| {
+        self.with_read_session(|s| {
             if !s.is_indexed(email_id)? {
                 return Ok(None);
             }
@@ -1178,12 +1278,12 @@ impl LocalIndexService {
         email_id: Option<&str>,
         message_id: Option<&str>,
     ) -> Result<Option<ThreadGraph>> {
-        self.with_session(|s| Ok(crate::graph::thread_graph(s.db, email_id, message_id)?))
+        self.with_read_session(|s| Ok(crate::graph::thread_graph(s.db, email_id, message_id)?))
     }
 
     /// What the semantic index embeds, newest first, one entry per message (keyed on Message-ID, else email id).
     pub fn list_embedding_sources(&self, limit: usize) -> Result<Vec<EmbeddingSource>> {
-        self.with_session(|s| {
+        self.with_read_session(|s| {
             let mut sources: IndexMap<String, EmbeddingSource> = IndexMap::new();
             let mut stmt = s.db.prepare(
                 "SELECT email_id, message_id, subject, from_json, preview FROM messages ORDER BY COALESCE(internal_date, date) DESC, uid DESC",
@@ -1221,7 +1321,7 @@ impl LocalIndexService {
         keys: &[String],
         filters: &SearchEmailsInput,
     ) -> Result<Vec<EmailSummary>> {
-        self.with_session(|s| {
+        self.with_read_session(|s| {
             let structural = normalize_filters(filters, false);
             let wanted: HashSet<&String> = keys.iter().collect();
             let mut chosen: HashMap<String, EmailSummary> = HashMap::new();
@@ -1265,6 +1365,7 @@ impl LocalIndexService {
         )?;
         let mut guard = self.lock();
         close_inner(&mut guard);
+        self.closed();
         let mut removed = false;
         let sidecar = Path::new(&self.config.data_dir).join("mail-embeddings.bin");
         for path in [&self.db_path, &self.legacy_index_path, &sidecar] {
@@ -1281,7 +1382,7 @@ impl LocalIndexService {
     }
 
     pub fn list_recent_messages(&self, limit: usize) -> Result<Vec<MailboxMessage>> {
-        self.with_session(|s| {
+        self.with_read_session(|s| {
             let snapshot = s.load_snapshot(&SnapshotLoadOptions::default())?;
             let mut messages = build_mailbox_messages(&snapshot.messages, &snapshot.folders);
             messages.truncate(limit);
@@ -1290,11 +1391,11 @@ impl LocalIndexService {
     }
 
     pub fn get_labels(&self, limit: usize) -> Result<Vec<MailboxLabel>> {
-        self.with_session(|s| s.get_labels(limit))
+        self.with_read_session(|s| s.get_labels(limit))
     }
 
     pub fn get_threads(&self, input: &ThreadsQuery) -> Result<ThreadPage> {
-        self.with_session(|s| s.get_threads(input))
+        self.with_read_session(|s| s.get_threads(input))
     }
 
     /// The answers a reply reminder waits for: messages in the same thread as `message_id`, newer than `since_iso`,
@@ -1306,7 +1407,7 @@ impl LocalIndexService {
         own_addresses: &[String],
         only_from: Option<&[String]>,
     ) -> Result<Vec<EmailSummary>> {
-        self.with_session(|s| {
+        self.with_read_session(|s| {
             let Some(key) = normalize_message_id(Some(message_id)) else {
                 return Ok(Vec::new());
             };
@@ -1338,7 +1439,7 @@ impl LocalIndexService {
         email_id: &str,
         message_id: Option<&str>,
     ) -> Result<Option<ThreadDetail>> {
-        self.with_session(|s| {
+        self.with_read_session(|s| {
             let key = match normalize_message_id(message_id) {
                 Some(known) => thread_key_of(s.db, &known)?,
                 None => None,
@@ -1358,7 +1459,7 @@ impl LocalIndexService {
     }
 
     pub fn get_thread_by_id(&self, thread_id: &str) -> Result<ThreadDetail> {
-        self.with_session(|s| {
+        self.with_read_session(|s| {
             if let Some(raw) = thread_id.strip_prefix("imap:") {
                 // An "imap:<id>" thread is grouped off messages.thread_id, so its whole membership is one query.
                 let messages = emails_query(
@@ -1388,11 +1489,11 @@ impl LocalIndexService {
     }
 
     pub fn get_actionable_threads(&self, input: &ActionableQuery) -> Result<ThreadPage> {
-        self.with_session(|s| s.get_actionable_threads(input))
+        self.with_read_session(|s| s.get_actionable_threads(input))
     }
 
     pub fn get_sync_checkpoint_map(&self) -> Result<IndexMap<String, MailboxSyncCheckpoint>> {
-        self.with_session(|s| {
+        self.with_read_session(|s| {
             Ok(s.load_checkpoints()?
                 .into_iter()
                 .map(|c| (c.folder.clone(), c))
@@ -1401,19 +1502,19 @@ impl LocalIndexService {
     }
 
     pub fn get_inbox_digest(&self, input: &DigestQuery) -> Result<Value> {
-        self.with_session(|s| s.get_inbox_digest(input))
+        self.with_read_session(|s| s.get_inbox_digest(input))
     }
 
     pub fn get_follow_up_candidates(&self, input: &FollowUpQuery) -> Result<Value> {
-        self.with_session(|s| s.get_follow_up_candidates(input))
+        self.with_read_session(|s| s.get_follow_up_candidates(input))
     }
 
     pub fn find_document_threads(&self, input: &DocumentQuery) -> Result<Value> {
-        self.with_session(|s| s.find_document_threads(input))
+        self.with_read_session(|s| s.find_document_threads(input))
     }
 
     pub fn get_meeting_prep(&self, input: &MeetingPrepQuery) -> Result<Value> {
-        self.with_session(|s| s.get_meeting_prep(input))
+        self.with_read_session(|s| s.get_meeting_prep(input))
     }
 
     pub fn run_integrity_check(&self) -> Result<IntegrityReport> {
@@ -1440,7 +1541,33 @@ impl LocalIndexService {
     /// call reopens it.
     pub fn close(&self) {
         close_inner(&mut self.lock());
+        self.closed();
     }
+
+    /// The writer let the file go: readers reopen it (or the file a clear left) on their next use.
+    fn closed(&self) {
+        self.ready.store(false, AtomicOrdering::SeqCst);
+        self.generation.fetch_add(1, AtomicOrdering::SeqCst);
+    }
+}
+
+/// SQLite's LOWER() only folds ASCII and LIKE does not ignore accents: queries compare folded text instead.
+fn register_fold(db: &Connection) -> rusqlite::Result<()> {
+    db.create_scalar_function(
+        "FOLD",
+        1,
+        FunctionFlags::SQLITE_UTF8 | FunctionFlags::SQLITE_DETERMINISTIC,
+        |ctx| {
+            Ok(match ctx.get_raw(0) {
+                ValueRef::Null => None,
+                ValueRef::Text(text) => Some(search_key(&String::from_utf8_lossy(text))),
+                ValueRef::Integer(n) => Some(search_key(&n.to_string())),
+                ValueRef::Real(n) => Some(search_key(&n.to_string())),
+                ValueRef::Blob(bytes) => Some(search_key(&String::from_utf8_lossy(bytes))),
+            })
+        },
+    )?;
+    Ok(())
 }
 
 fn close_inner(inner: &mut Inner) {

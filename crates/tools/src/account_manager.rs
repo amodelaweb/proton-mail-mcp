@@ -690,6 +690,18 @@ impl AccountManager {
                 }
             });
             bundle.snooze.start();
+            // Opening and checking a large index takes seconds once: done now, not in the first search.
+            let index = bundle.index.clone();
+            let slug = bundle.account.slug.clone();
+            tokio::task::spawn_blocking(move || {
+                if let Err(error) = index.warm() {
+                    logger().warn(
+                        "Could not open the local index ahead of the first call",
+                        "MCPServer",
+                        Some(json!({ "account": slug, "error": error.to_string() })),
+                    );
+                }
+            });
         }
         crate::memory_guard::start(
             self.bundles
