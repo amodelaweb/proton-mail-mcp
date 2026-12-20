@@ -126,6 +126,52 @@ fn tagged(email: &EmailSummary, slug: Option<&str>) -> Value {
     value
 }
 
+/// `emails` as listed to the caller (ids prefixed with `slug`), each one read from a view (All Mail, Starred,
+/// Labels/*) given the id of its copy in a real folder when the index knows it, the view id kept as `viewId`: a later
+/// read then opens that folder, not the view Bridge builds from every message it covers (ADR-032).
+async fn listed_values(bundle: &Bundle, emails: &[EmailSummary], slug: Option<&str>) -> Vec<Value> {
+    let views: Vec<(usize, String, Option<String>)> = emails
+        .iter()
+        .enumerate()
+        .filter(|(_, email)| is_virtual_mail_view(&email.folder, None))
+        .map(|(at, email)| (at, email.id.clone(), email.message_id.clone()))
+        .collect();
+    let copies: std::collections::HashMap<usize, String> = if views.is_empty() {
+        std::collections::HashMap::new()
+    } else {
+        on_index(&bundle.index, move |index| {
+            Ok(views
+                .into_iter()
+                .filter_map(|(at, id, message_id)| {
+                    index
+                        .real_copy_of(&id, message_id.as_deref())
+                        .ok()
+                        .flatten()
+                        .map(|real| (at, real))
+                })
+                .collect())
+        })
+        .await
+        .unwrap_or_default()
+    };
+    emails
+        .iter()
+        .enumerate()
+        .map(|(at, email)| {
+            let mut value = tagged(email, slug);
+            if let Some(real) = copies.get(&at)
+                && let Ok(parsed) = pmb_core::helpers::parse_email_id(real)
+            {
+                value["viewId"] = value["id"].clone();
+                value["id"] = json!(with_account_prefix(slug, real));
+                value["folder"] = json!(parsed.folder);
+                value["uid"] = json!(parsed.uid);
+            }
+            value
+        })
+        .collect()
+}
+
 fn size_arg(args: &Args, key: &str) -> ToolResult<Option<u64>> {
     Ok(optional_number(args.get(key), 0.0, 9_007_199_254_740_991.0)?.map(|n| n as u64))
 }
@@ -199,17 +245,11 @@ async fn get_emails(ctx: &ToolContext, args: &Args) -> ToolResult {
     if ctx.accounts.all().len() == 1 {
         ctx.resolve_account_arg(args)?;
         let result = ctx.primary().imap.get_emails(&input).await?;
-        let sources: Vec<Source> = result
-            .emails
-            .iter()
-            .map(|e| email_source(&e.id, &e.subject))
-            .collect();
+        let emails = listed_values(ctx.primary(), &result.emails, None).await;
+        let sources = sources_of(&emails);
         let returned = result.emails.len();
         let mut output = object(to_value(&result));
-        output.insert(
-            "emails".into(),
-            json!(project(email_values(&result.emails), args)),
-        );
+        output.insert("emails".into(), json!(project(emails, args)));
         output.insert("returned".into(), json!(returned));
         output.insert("hasMore".into(), json!(returned as i64 == limit));
         return Ok(create_text_result(&Value::Object(output), false, &sources));
@@ -231,13 +271,11 @@ async fn get_emails(ctx: &ToolContext, args: &Args) -> ToolResult {
     }))
     .await;
     let (per_account, failed) = split_settled(&bundles, settled)?;
-    let mut all: Vec<Value> = per_account
-        .iter()
-        .flat_map(|(bundle, page)| {
-            let slug = account_slug_for_tag(bundle, &primary_slug);
-            page.emails.iter().map(move |email| tagged(email, slug))
-        })
-        .collect();
+    let mut all: Vec<Value> = Vec::new();
+    for (bundle, page) in &per_account {
+        let slug = account_slug_for_tag(bundle, &primary_slug);
+        all.extend(listed_values(bundle, &page.emails, slug).await);
+    }
     sort_values_by_date(&mut all, date_text);
     let (page, has_more) = paginate_merged_account_results(&all, offset, limit as usize);
     let total: u64 = per_account.iter().map(|(_, page)| page.total).sum();
@@ -411,7 +449,7 @@ async fn search_emails_inner(ctx: &ToolContext, args: &Args) -> ToolResult {
         let result = ctx.primary().imap.search_emails(&input).await?;
         // The service also knows when it cut its candidates short, which a full page alone does not show.
         let has_more = result.has_more || result.emails.len() as i64 == limit;
-        let emails = email_values(&result.emails);
+        let emails = listed_values(ctx.primary(), &result.emails, None).await;
         let mut output = object(to_value(&result));
         if result.all_folders {
             output.remove("folders");
@@ -448,13 +486,11 @@ async fn search_emails_inner(ctx: &ToolContext, args: &Args) -> ToolResult {
         {
             return Err(error);
         }
-        let mut merged: Vec<Value> = per_account
-            .iter()
-            .flat_map(|(bundle, result)| {
-                let slug = account_slug_for_tag(bundle, &primary_slug);
-                result.emails.iter().map(move |email| tagged(email, slug))
-            })
-            .collect();
+        let mut merged: Vec<Value> = Vec::new();
+        for (bundle, result) in &per_account {
+            let slug = account_slug_for_tag(bundle, &primary_slug);
+            merged.extend(listed_values(bundle, &result.emails, slug).await);
+        }
         sort_values_by_date(&mut merged, date_text);
         merged.truncate(limit as usize);
         let mut folders: Vec<String> = Vec::new();

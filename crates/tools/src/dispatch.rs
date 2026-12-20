@@ -25,7 +25,7 @@ use pmb_core::untrusted::{
 use pmb_index::ThreadsQuery;
 use pmb_mail::imap_errors::{
     describe_imap_error, is_likely_authentication_error, is_likely_certificate_error,
-    is_likely_connection_error, is_likely_tls_mismatch_error,
+    is_likely_command_timeout, is_likely_connection_error, is_likely_tls_mismatch_error,
 };
 use pmb_services::approval::{
     ApplyPlanPreview, ApprovalBinding, ApprovalLookups, DigestableDraft, ElicitAction, ElicitError,
@@ -373,6 +373,8 @@ impl Dispatcher {
             format!("{CERTIFICATE_HINT} Run run_doctor for a full connectivity check.")
         } else if is_likely_tls_mismatch_error(&error) {
             "The TLS handshake with Proton Bridge failed. PROTONMAIL_IMAP_SECURE / PROTONMAIL_SMTP_SECURE probably does not match the connection mode of that port in Bridge (implicit TLS vs STARTTLS); compare them with Bridge's settings. Run run_doctor for a full connectivity check.".to_owned()
+        } else if is_likely_command_timeout(&error) {
+            "Proton Bridge is connected but did not answer a command in time (it can be slow while it syncs, or on large views such as All Mail). Nothing is wrong with the connection settings; try again in a moment.".to_owned()
         } else if is_likely_connection_error(&error) {
             "Could not connect to Proton Bridge. Make sure the Bridge app is running, and that PROTONMAIL_IMAP_HOST/PORT and PROTONMAIL_SMTP_HOST/PORT match the ports shown in Bridge's settings. Run run_doctor for a full connectivity check.".to_owned()
         } else {

@@ -1485,6 +1485,7 @@ impl SimpleImapService {
         id: &ParsedEmailId,
     ) -> Result<(Option<FetchedMessage>, Option<String>)> {
         let hang = Duration::from_millis(READ_HANG_MS);
+        let open_bound = self.read_open_bound(&id.folder);
         let fetch = |mailbox: &mut Mailbox<'_>| {
             // A stale id would silently read another message that now has this UID.
             mailbox.assert_uid_validity(id.uid_validity.as_deref())?;
@@ -1492,7 +1493,7 @@ impl SimpleImapService {
         };
         let shared = async {
             let mut mailbox =
-                match tokio::time::timeout(hang, self.with_read_mailbox(&id.folder)).await {
+                match tokio::time::timeout(open_bound, self.with_read_mailbox(&id.folder)).await {
                     Ok(Ok(mailbox)) => mailbox,
                     Ok(Err(error))
                         if !(error.is_no_connection() || is_likely_connection_error(&error)) =>
@@ -1504,6 +1505,7 @@ impl SimpleImapService {
                         return None;
                     }
                     Err(_) => {
+                        self.note_slow_open(&id.folder, open_bound);
                         self.note_read_retry(&id.folder, "connection or EXAMINE", None);
                         return None;
                     }
@@ -1531,17 +1533,22 @@ impl SimpleImapService {
             return outcome;
         }
         let own = tokio::sync::Mutex::new(None);
-        let mut mailbox = tokio::time::timeout(hang, self.with_own_read_mailbox(&own, &id.folder))
-            .await
-            .unwrap_or_else(|_| {
-                Err(MailError::imap(
-                    format!(
-                        "Bridge did not open a connection with {} in {READ_HANG_MS}ms, twice",
+        let open_bound = self.read_open_bound(&id.folder);
+        let mut mailbox =
+            tokio::time::timeout(open_bound, self.with_own_read_mailbox(&own, &id.folder))
+                .await
+                .unwrap_or_else(|_| {
+                    self.note_slow_open(&id.folder, open_bound);
+                    // Not a connection failure: Bridge is up and slow to open this folder. Said as such, never as
+                    // "could not connect" (ADR-032).
+                    Err(MailError::failed(format!(
+                        "Bridge took longer than {}s to open {}, on two connections, so the message was not read. \
+                         Large views such as All Mail open slowly; try again, or read the message's copy in its own \
+                         folder.",
+                        open_bound.as_secs(),
                         id.folder
-                    ),
-                    Some("ETIMEDOUT"),
-                ))
-            })?;
+                    )))
+                })?;
         fetch(&mut mailbox)?;
         let timer = crate::simple_imap::PhaseTimer::start(|p| &p.fetch_ms);
         let fetched = mailbox.fetch_one(id.uid, FETCH_DETAIL).await;
@@ -1568,14 +1575,19 @@ impl SimpleImapService {
         email_id: &str,
         label_budget_ms: u64,
     ) -> Result<(EmailDetail, ParsedMail)> {
+        let asked = parse_email_id(email_id)?;
+        // A view id with a known copy in a real folder reads that copy: same message, without opening the view.
+        let resolved = self.read_id_for(email_id, &asked.folder);
+        let email_id = resolved.as_str();
         let id = parse_email_id(email_id)?;
         // Background work (label warm-up, enrichment) pauses while a read runs.
         let _reading = self.reading();
         let started = Instant::now();
         let mut phases = (Duration::ZERO, Duration::ZERO, 0usize);
         // The label folders' STATUS needs no Message-ID: it runs while the message is fetched.
-        let timed_out =
-            format!("Timed out after {BULK_ITEM_TIMEOUT_MS}ms fetching email {email_id}");
+        let timed_out = format!(
+            "Reading email {email_id} took longer than {READ_BUDGET_MS}ms and was given up"
+        );
         let fetch = self.with_timeout(
             async {
                 let (message, uid_validity) = self.fetch_for_read(&id).await?;
@@ -1590,7 +1602,7 @@ impl SimpleImapService {
                 phases.1 = started.elapsed();
                 Ok((enriched, parsed))
             },
-            BULK_ITEM_TIMEOUT_MS,
+            READ_BUDGET_MS,
             &timed_out,
         );
         let labels_deadline = started + Duration::from_millis(label_budget_ms);

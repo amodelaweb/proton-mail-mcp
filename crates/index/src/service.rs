@@ -1092,6 +1092,48 @@ impl LocalIndexService {
     }
 
     /// Everything stored about one message beyond its summary; None when the message is not indexed.
+    /// The id of the copy of a message in a real folder (not All Mail, Starred or Labels/*): by its Message-ID, or by
+    /// the Message-ID the index holds for `view_email_id`. INBOX first. `None` when the index knows no such copy.
+    pub fn real_copy_of(
+        &self,
+        view_email_id: &str,
+        message_id: Option<&str>,
+    ) -> Result<Option<String>> {
+        self.with_session(|s| {
+            let message_id = match message_id.filter(|m| !m.is_empty()) {
+                Some(found) => Some(found.to_owned()),
+                // By folder and UID: an id written in another form (no UIDVALIDITY or checksum) is the same message.
+                None => match pmb_core::helpers::parse_email_id(view_email_id) {
+                    Ok(id) => {
+                        s.db.prepare_cached(
+                            "SELECT message_id FROM messages WHERE folder = ? AND uid = ?",
+                        )?
+                        .query_row(params![id.folder, id.uid], |row| {
+                            row.get::<_, Option<String>>(0)
+                        })
+                        .optional()?
+                        .flatten()
+                    }
+                    Err(_) => None,
+                },
+            };
+            let Some(message_id) = message_id.filter(|m| !m.is_empty()) else {
+                return Ok(None);
+            };
+            Ok(s.db
+                .prepare_cached(
+                    "SELECT m.email_id FROM messages m LEFT JOIN folders f ON f.path = m.folder
+                     WHERE m.message_id = ?
+                       AND m.folder NOT LIKE 'Labels/%' AND m.folder NOT IN ('All Mail', 'Starred')
+                       AND COALESCE(f.special_use, '') NOT IN ('\\All', '\\Flagged')
+                     ORDER BY m.folder = 'INBOX' DESC, m.folder
+                     LIMIT 1",
+                )?
+                .query_row([message_id], |row| row.get::<_, String>(0))
+                .optional()?)
+        })
+    }
+
     pub fn get_message_metadata(&self, email_id: &str) -> Result<Option<MessageMetadata>> {
         self.with_session(|s| {
             if !s.is_indexed(email_id)? {

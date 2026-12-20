@@ -405,6 +405,12 @@ fn build_account_bundle(account: &AccountConfig, base: &ProtonMailConfig) -> Arc
         config,
     });
 
+    // A read of an All Mail, Starred or Labels/* id reads the message's copy in its real folder when the index knows
+    // it (ADR-032).
+    bundle
+        .imap
+        .set_copy_source(Some(Arc::new(IndexCopies(bundle.index.clone()))));
+
     // After each successful sync (leader only, never overlapping): continue an unfinished first full index (ADR-017),
     // then fill in metadata for messages that lack it (ADR-011).
     bundle.background_sync.set_after_sync(
@@ -708,5 +714,14 @@ impl AccountManager {
             bundle.index.close();
         }));
         let _ = tokio::time::timeout(timeout, closing).await;
+    }
+}
+
+/// The index as the place a view id's real-folder copy is found.
+struct IndexCopies(Arc<LocalIndexService>);
+
+impl pmb_mail::simple_imap::CopySource for IndexCopies {
+    fn real_copy(&self, view_id: &str, message_id: Option<&str>) -> Option<String> {
+        self.0.real_copy_of(view_id, message_id).ok().flatten()
     }
 }
