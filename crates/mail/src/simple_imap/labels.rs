@@ -608,6 +608,13 @@ impl SimpleImapService {
         }
     }
 
+    /// No interactive call is running, and none has for INTERACTIVE_QUIET_MS: background work may start more now.
+    pub fn background_may_run(&self) -> bool {
+        self.label_readers.load(Ordering::SeqCst) == 0
+            && super::now_ms() - self.interactive_ended_at.load(Ordering::SeqCst)
+                >= super::INTERACTIVE_QUIET_MS
+    }
+
     /// The background-class connection (sync, label warm-up, enrichment): never one an interactive call uses, and
     /// taken only once interactive calls leave room (`wait_for_reads`).
     pub(crate) async fn background_connection(
