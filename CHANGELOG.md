@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.5.4](https://github.com/amodelaweb/proton-mail-mcp/compare/v1.5.3...v1.5.4) (2026-12-20)
+
+
+### 🐛 Bug Fixes
+
+* read views from real copies; slow opens ok ([#73](https://github.com/amodelaweb/proton-mail-mcp/issues/73)) ([873b138](https://github.com/amodelaweb/proton-mail-mcp/commit/873b13860a65a0b0b964c4ce5043b2f35ff3d01c))
+
 ## [1.5.3](https://github.com/amodelaweb/proton-mail-mcp/compare/v1.5.2...v1.5.3) (2026-12-19)
 
 
