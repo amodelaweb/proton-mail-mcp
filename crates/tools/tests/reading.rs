@@ -1325,6 +1325,53 @@ async fn a_view_id_with_a_known_real_copy_is_read_from_that_copy() {
     );
 }
 
+/// With both copies indexed, the index's listings (search_indexed_emails, get_threads) give the real copy's id too.
+#[tokio::test]
+async fn index_listings_give_the_real_copy_of_a_message_also_in_all_mail() {
+    let mut folders = inbox(vec![message(3, "Itinerary", "a@x.com")]);
+    folders.push((
+        "All Mail".into(),
+        pmb_mail::testing::fake_bridge::FakeFolder::new(
+            9,
+            vec![message(3, "Itinerary", "a@x.com")],
+        ),
+    ));
+    let rig = Rig::start(vec![("owner@example.com", folders)]).await;
+    // All Mail last, so its copy is the newer row.
+    for folder in ["INBOX", "All Mail"] {
+        let synced = rig.call("sync_emails", json!({ "folder": folder })).await;
+        assert!(!synced.error, "{}", synced.text);
+    }
+    for query in [
+        json!({ "subject": "Itinerary" }),
+        json!({ "folder": "All Mail", "subject": "Itinerary" }),
+    ] {
+        let found = rig
+            .call("search_indexed_emails", query.clone())
+            .await
+            .json
+            .unwrap();
+        let email = &found["emails"][0];
+        assert!(
+            email["id"].as_str().unwrap().starts_with("INBOX::"),
+            "{query}: {email}"
+        );
+    }
+    let threads = rig
+        .call("get_threads", json!({ "query": "Itinerary" }))
+        .await
+        .json
+        .unwrap();
+    let thread = &threads["threads"][0];
+    assert!(
+        thread["messageIds"][0]
+            .as_str()
+            .unwrap()
+            .starts_with("INBOX::"),
+        "{thread}"
+    );
+}
+
 /// A folder Bridge does not open in time is reported as that, never as "could not connect" (ADR-032).
 #[tokio::test(flavor = "multi_thread")]
 async fn a_folder_bridge_opens_too_slowly_is_not_reported_as_a_connection_failure() {

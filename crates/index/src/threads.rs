@@ -85,7 +85,10 @@ fn sorted_labels(labels: IndexSet<String>) -> Vec<String> {
     labels
 }
 
-fn normalized_mailbox_labels_for(email: &EmailSummary, folder: Option<&FolderInfo>) -> Vec<String> {
+pub(crate) fn normalized_mailbox_labels_for(
+    email: &EmailSummary,
+    folder: Option<&FolderInfo>,
+) -> Vec<String> {
     let mut labels = IndexSet::new();
     let mut add = |value: Option<&str>| {
         if let Some(normalized) = normalize_mailbox_label(value).filter(|l| !l.is_empty()) {
@@ -107,7 +110,15 @@ fn normalized_mailbox_labels_for(email: &EmailSummary, folder: Option<&FolderInf
 }
 
 fn location_score(email: &EmailSummary, folder: Option<&FolderInfo>) -> i32 {
-    let mut score = match folder.and_then(|f| f.special_use.as_deref()) {
+    let special_use = folder.and_then(|f| f.special_use.as_deref());
+    // A view (All Mail, Starred, Labels/*) lists copies of messages that live in a real folder: the real copy's id is
+    // the one to give, since Bridge opens a large view slowly (ADR-032).
+    let view = email.folder.starts_with("Labels/")
+        || email.folder == "All Mail"
+        || email.folder == "Starred"
+        || matches!(special_use, Some("\\All" | "\\Flagged"));
+    let mut score = match special_use {
+        _ if view => 5,
         Some("\\Inbox") => 100,
         Some("\\Sent") => 80,
         Some("\\Drafts") => 70,

@@ -7,7 +7,7 @@
 //! (`add_message`), a server without UIDPLUS, and one-shot failures (`fail_next`). MOVE reports COPYUID untagged
 //! and COPY in the tagged answer, as Gluon does.
 
-use std::collections::VecDeque;
+use std::collections::{HashSet, VecDeque};
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use chrono::{DateTime, NaiveDate, TimeZone, Utc};
@@ -254,6 +254,16 @@ impl BridgeState {
             .unwrap_or_default();
         messages.sort_by_key(|m| m.uid);
         messages
+    }
+
+    /// The folder's UIDs ascending, without copying its messages.
+    fn sorted_uids(&self, name: &str) -> Vec<u32> {
+        let mut uids: Vec<u32> = self
+            .folder(name)
+            .map(|f| f.messages.iter().map(|m| m.uid).collect())
+            .unwrap_or_default();
+        uids.sort_unstable();
+        uids
     }
 
     fn next_uid(&self, name: &str) -> u32 {
@@ -1041,14 +1051,7 @@ async fn run(
     let after = run_command(shared, conn, tag, command, rest, &full).await;
     // This command's own changes were answered by itself.
     if let Some(selected) = conn.selected.clone() {
-        conn.known_uids = shared
-            .state
-            .lock()
-            .expect("state")
-            .sorted(&selected)
-            .iter()
-            .map(|m| m.uid)
-            .collect();
+        conn.known_uids = shared.state.lock().expect("state").sorted_uids(&selected);
     }
     after
 }
@@ -1058,17 +1061,18 @@ fn notices(state: &BridgeState, conn: &mut Conn) -> String {
     let Some(selected) = &conn.selected else {
         return String::new();
     };
-    let now: Vec<u32> = state.sorted(selected).iter().map(|m| m.uid).collect();
+    let now = state.sorted_uids(selected);
+    let current: HashSet<u32> = now.iter().copied().collect();
     let mut out = String::new();
     for (index, uid) in conn.known_uids.iter().enumerate().rev() {
-        if !now.contains(uid) {
+        if !current.contains(uid) {
             out.push_str(&format!("* {} EXPUNGE\r\n", index + 1));
         }
     }
     let kept = conn
         .known_uids
         .iter()
-        .filter(|uid| now.contains(uid))
+        .filter(|uid| current.contains(uid))
         .count();
     if now.len() != kept {
         out.push_str(&format!("* {} EXISTS\r\n", now.len()));

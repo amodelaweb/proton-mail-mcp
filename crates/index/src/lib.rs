@@ -21,6 +21,6 @@ pub use query::{
 pub use service::{
     ActionableQuery, ClearResult, DigestQuery, DocumentCategory, DocumentQuery, EmbeddingSource,
     FollowUpQuery, IndexError, IndexFreshness, IndexFreshnessCheck, IntegrityReport,
-    LocalIndexService, MeetingPrepQuery, PendingFilter, SearchResult, SnapshotInput, ThreadPage,
-    ThreadsQuery,
+    LocalIndexService, MeetingPrepQuery, PAGE_CACHE_KIB, PendingFilter, SearchResult,
+    SnapshotInput, ThreadPage, ThreadsQuery,
 };

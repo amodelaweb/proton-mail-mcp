@@ -757,6 +757,15 @@ impl SimpleImapService {
         let _ = pmb_core::atomic_write::write_file_atomic(&path, json);
     }
 
+    /// Empties the in-memory label cache; the next use reads the file again (changes not yet written are dropped
+    /// with it: each folder is checked against its STATUS on use, so the older file is safe). The folders dropped.
+    pub(crate) fn drop_label_cache(&self) -> usize {
+        let dropped = std::mem::take(&mut *self.label_cache()).len();
+        self.label_cache_dirty.store(false, Ordering::SeqCst);
+        self.label_cache_loaded.store(false, Ordering::SeqCst);
+        dropped
+    }
+
     fn label_cache(&self) -> std::sync::MutexGuard<'_, LabelCache> {
         self.label_cache
             .lock()

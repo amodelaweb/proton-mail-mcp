@@ -54,7 +54,8 @@ use crate::resources::{draft_source, email_source, email_source_of, thread_sourc
 use crate::results::{Source, create_text_result, text_result};
 use crate::sending::{
     Sent, check_unknown_send, ensure_send_confirmed, flag, original_attachments, priority_of,
-    read_original, require_valid_from, require_valid_reply_to, sent_copy_token, shown,
+    read_original, read_original_for_forward, require_valid_from, require_valid_reply_to,
+    sent_copy_token, shown,
 };
 
 /// Test seam for the window between the delegation gate's read of a draft and the send handler's own read (another
@@ -330,7 +331,14 @@ async fn create_forward_draft(ctx: &ToolContext, call: &Call) -> ToolResult {
     ensure_mailbox_write_allowed(&ctx.config.runtime)?;
     let (read_bundle, email_id) =
         ctx.resolve_account_for_email_id(&require_string(args, "emailId")?)?;
-    let detail = read_original(&read_bundle.imap, &email_id, "create_forward_draft").await?;
+    // The original's own attachments travel with the forward unless includeAttachments is false.
+    let (detail, fetched) = read_original_for_forward(
+        &read_bundle.imap,
+        &email_id,
+        "create_forward_draft",
+        flag(args, "includeAttachments", true)?,
+    )
+    .await?;
     let to = parse_emails(Some(&require_address_list(args, "to")?));
     let cc = parse_emails(optional_address_list(args, "cc").as_deref());
     let bcc = parse_emails(optional_address_list(args, "bcc").as_deref());
@@ -338,12 +346,7 @@ async fn create_forward_draft(ctx: &ToolContext, call: &Call) -> ToolResult {
     ensure_valid_emails(&to, "to")?;
     ensure_valid_emails(&cc, "cc")?;
     ensure_valid_emails(&bcc, "bcc")?;
-    // The original's own attachments travel with the forward unless includeAttachments is false.
-    let mut attachments = if flag(args, "includeAttachments", true)? {
-        original_attachments(&read_bundle, &detail, None).await?
-    } else {
-        Vec::new()
-    };
+    let mut attachments = original_attachments(&detail, fetched, None);
     attachments.extend(added);
     let bundle = draft_bundle(ctx, optional_string(args, "from").as_deref(), &read_bundle);
     let is_html = flag(args, "isHtml", false)?;

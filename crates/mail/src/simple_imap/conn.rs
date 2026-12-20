@@ -595,13 +595,27 @@ impl Conn {
         }
     }
 
-    async fn finish(&mut self, id: &RequestId, mut untagged: Vec<ResponseData>) -> Result<Reply> {
+    async fn finish(&mut self, id: &RequestId, untagged: Vec<ResponseData>) -> Result<Reply> {
+        self.finish_with(id, untagged, |_| false).await
+    }
+
+    /// `finish`, handing each untagged response to `take` as it arrives; those it takes are not kept. Every response
+    /// owns a read block of 4 KB or more, so a FETCH of thousands of messages must not hold them all (ADR-034).
+    async fn finish_with(
+        &mut self,
+        id: &RequestId,
+        mut untagged: Vec<ResponseData>,
+        mut take: impl FnMut(&ResponseData) -> bool,
+    ) -> Result<Reply> {
         loop {
             let response = self.read().await.map_err(|e| self.fail(e))?;
             self.observe(&response);
             let is_ours = matches!(response.parsed(), Response::Done { tag, .. } if tag == id);
             if !is_ours {
-                untagged.push(response);
+                // Already counted by `observe`; nothing reads an EXPUNGE from a reply.
+                if !matches!(response.parsed(), Response::Expunge(_)) && !take(&response) {
+                    untagged.push(response);
+                }
                 continue;
             }
             self.busy = false;
@@ -623,10 +637,19 @@ impl Conn {
 
     /// Runs one command and collects its answer; a NO or BAD is "Command failed" with the server's text.
     pub(crate) async fn exec(&mut self, command: &str) -> Result<Reply> {
+        self.exec_with(command, |_| false).await
+    }
+
+    /// `exec`, with each untagged response handed to `take` as it arrives (see `finish_with`).
+    async fn exec_with(
+        &mut self,
+        command: &str,
+        take: impl FnMut(&ResponseData) -> bool,
+    ) -> Result<Reply> {
         let started = Instant::now();
         let result = async {
             let id = self.send(command).await?;
-            self.finish(&id, Vec::new()).await
+            self.finish_with(&id, Vec::new(), take).await
         }
         .await;
         self.trace(command, started, result.is_ok());
@@ -648,7 +671,8 @@ impl Conn {
             self.dead = true;
             return Err(MailError::imap("Socket timeout", Some("ETIMEDOUT")));
         }
-        let result = self.finish(&id, Vec::new()).await;
+        // The answer nobody waits for any more: read off and dropped as it comes.
+        let result = self.finish_with(&id, Vec::new(), |_| true).await;
         self.trace_timed_out(&command, started, result.is_ok());
         match result {
             // A NO or BAD answered the caller that gave up; the connection is fine.
@@ -773,15 +797,19 @@ impl Conn {
             return Ok(Vec::new());
         }
         let prefix = if uid { "UID " } else { "" };
-        let reply = self.exec(&format!("{prefix}FETCH {set} {items}")).await?;
-        Ok(reply
-            .untagged
-            .iter()
-            .filter_map(|response| match response.parsed() {
-                Response::Fetch(seq, attributes) => fetched_message(*seq, attributes),
-                _ => None,
-            })
-            .collect())
+        let mut messages = Vec::new();
+        self.exec_with(
+            &format!("{prefix}FETCH {set} {items}"),
+            |response| match response.parsed() {
+                Response::Fetch(seq, attributes) => {
+                    messages.extend(fetched_message(*seq, attributes));
+                    true
+                }
+                _ => false,
+            },
+        )
+        .await?;
+        Ok(messages)
     }
 
     /// One message by UID; `None` when there is none.

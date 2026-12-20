@@ -112,10 +112,6 @@ fn project(emails: Vec<Value>, args: &Args) -> Vec<Value> {
     project_fields(emails, parse_fields_arg(args.get("fields")).as_deref())
 }
 
-fn email_values(emails: &[EmailSummary]) -> Vec<Value> {
-    emails.iter().map(to_value).collect()
-}
-
 fn sources_of(emails: &[Value]) -> Vec<Source> {
     emails.iter().filter_map(email_source_of).collect()
 }
@@ -687,7 +683,7 @@ async fn search_once(
         let result = on_index(&ctx.primary().index, move |index| index.search(&owned)).await?;
         return Ok(SearchOnce {
             total: result.total,
-            emails: email_values(&result.emails),
+            emails: listed_values(ctx.primary(), &result.emails, None).await,
             last_sync_at: result.freshness.last_sync_at.clone(),
             warnings: result.warnings.clone().unwrap_or_default(),
             raw: Some(result),
@@ -707,13 +703,11 @@ async fn search_once(
         }
     }))
     .await?;
-    let mut emails: Vec<Value> = per_account
-        .iter()
-        .flat_map(|(bundle, result)| {
-            let slug = account_slug_for_tag(bundle, &primary_slug);
-            result.emails.iter().map(move |email| tagged(email, slug))
-        })
-        .collect();
+    let mut emails: Vec<Value> = Vec::new();
+    for (bundle, result) in &per_account {
+        let slug = account_slug_for_tag(bundle, &primary_slug);
+        emails.extend(listed_values(bundle, &result.emails, slug).await);
+    }
     sort_values_by_date(&mut emails, date_text);
     emails.truncate(input.limit.unwrap_or(50) as usize);
     let primary_entry = per_account
@@ -797,8 +791,9 @@ async fn rank_semantically(
             }
             let slug = account_slug_for_tag(bundle, &primary_slug);
             for (index, vector) in vectors.iter().enumerate() {
-                for (email, similarity) in service.rank(vector, want, input).await? {
-                    let mut value = tagged(&email, slug);
+                let (emails, similarities): (Vec<_>, Vec<_>) =
+                    service.rank(vector, want, input).await?.into_iter().unzip();
+                for (mut value, similarity) in listed_values(bundle, &emails, slug).await.into_iter().zip(similarities) {
                     value["similarity"] = json!(similarity);
                     lists[index].push(value);
                 }
@@ -1111,12 +1106,8 @@ async fn search_indexed_emails(ctx: &ToolContext, args: &Args) -> ToolResult {
     let single = search_once(ctx, account.as_ref(), &input).await?;
     if let Some(raw) = single.raw {
         // One account: the result as the index gives it, with its freshness and stale-index fields.
-        let sources: Vec<Source> = raw
-            .emails
-            .iter()
-            .map(|e| email_source(&e.id, &e.subject))
-            .collect();
-        let emails = project(email_values(&raw.emails), args);
+        let sources = sources_of(&single.emails);
+        let emails = project(single.emails, args);
         let mut output = object(to_value(&raw));
         output.extend(semantic_extra);
         output.insert("emails".into(), json!(emails));

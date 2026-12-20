@@ -13,6 +13,7 @@ pub mod dispatch;
 pub mod downloads;
 pub mod embedding;
 pub mod error;
+pub mod memory_guard;
 pub mod merge;
 pub mod resources;
 pub mod results;

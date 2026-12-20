@@ -275,6 +275,10 @@ pub struct CallPhases {
     pub labels_ms: AtomicU64,
     /// Steps of a message read taken as hung and made again on a connection of its own.
     pub retries: AtomicU64,
+    /// When the call started: what its audit entry measures from.
+    pub started: Option<Instant>,
+    /// When the tool's own work started, after any approval asked of the person: what a send's budget measures from.
+    pub work_started: std::sync::OnceLock<Instant>,
 }
 
 impl CallPhases {
@@ -312,6 +316,34 @@ pub async fn with_call_phases<F: std::future::Future>(
     call: F,
 ) -> F::Output {
     CALL_PHASES.scope(phases, call).await
+}
+
+/// How long the current tool call has run, when it is one (`with_call_phases` with `started`).
+pub fn call_elapsed() -> Option<Duration> {
+    CALL_PHASES
+        .try_with(|phases| phases.started.map(|started| started.elapsed()))
+        .ok()
+        .flatten()
+}
+
+/// Marks the start of the current call's own work (once).
+pub fn mark_call_work_started() {
+    let _ = CALL_PHASES.try_with(|phases| phases.work_started.set(Instant::now()));
+}
+
+/// How long the current call's own work has run (`mark_call_work_started`, else the call's start).
+pub fn call_work_elapsed() -> Option<Duration> {
+    CALL_PHASES
+        .try_with(|phases| {
+            phases
+                .work_started
+                .get()
+                .copied()
+                .or(phases.started)
+                .map(|started| started.elapsed())
+        })
+        .ok()
+        .flatten()
 }
 
 /// Counts a message read's step made again on a connection of its own.
@@ -928,6 +960,14 @@ impl SimpleImapService {
 
     pub fn last_sync_at(&self) -> Option<String> {
         self.state().last_sync_at.clone()
+    }
+
+    /// Memory pressure (ADR-034): the message summaries and the in-memory label membership go; both refill on use
+    /// (labels from the cache file or Bridge). The entries dropped.
+    pub fn drop_memory_caches(&self) -> usize {
+        let messages = std::mem::take(&mut self.state().message_cache).len();
+        let labels = self.drop_label_cache();
+        messages + labels
     }
 
     pub fn clear_cache(&self) -> ClearCacheResult {

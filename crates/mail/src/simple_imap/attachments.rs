@@ -410,6 +410,40 @@ impl SimpleImapService {
         None
     }
 
+    /// A message read once together with its attachments' content (by attachment id), for a forward that carries
+    /// them: no read of the message again per attachment.
+    pub async fn get_email_with_attachments(
+        &self,
+        email_id: &str,
+    ) -> Result<(
+        pmb_core::types::EmailDetail,
+        Vec<(String, ForwardAttachment)>,
+    )> {
+        let (detail, parsed) = self.get_parsed_mail_detail(email_id).await?;
+        let attachments = Self::attachments_with_content(&parsed)
+            .into_iter()
+            .filter_map(|attachment| {
+                let id = attachment.summary.id.clone()?;
+                Some((
+                    id,
+                    ForwardAttachment {
+                        filename: attachment
+                            .summary
+                            .filename
+                            .clone()
+                            .unwrap_or_else(|| "attachment".into()),
+                        content: base64::engine::general_purpose::STANDARD
+                            .encode(&attachment.content),
+                        content_type: attachment.summary.content_type.clone(),
+                        cid: attachment.summary.cid.clone(),
+                        content_disposition: attachment.summary.disposition.clone(),
+                    },
+                ))
+            })
+            .collect();
+        Ok((detail, attachments))
+    }
+
     /// Full content for re-attaching to a forward: not bound by the inline-size limit of a tool answer.
     pub async fn get_attachment_for_forward(
         &self,

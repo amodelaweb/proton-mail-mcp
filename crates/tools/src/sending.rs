@@ -22,7 +22,7 @@ use pmb_core::runtime_policy::{
     ensure_send_allowed,
 };
 use pmb_core::types::{EmailAttachmentInput, EmailDetail, IcalEvent, Priority, SendEmailInput};
-use pmb_mail::simple_imap::SimpleImapService;
+use pmb_mail::simple_imap::{ForwardAttachment, SimpleImapService};
 use pmb_mail::smtp::{SendResult, apply_signature, new_message_id, send_outcome_is_unknown};
 use serde_json::{Map, Value, json};
 
@@ -139,6 +139,29 @@ pub(crate) async fn sent_copy_token(imap: &SimpleImapService, message_id: &str) 
     }
 }
 
+/// How long a send tool may spend before SMTP (reading the original, building the message), not counting a person's
+/// approval: past it, the send is given up before anything goes out, so a client that stops waiting at 60 s does not
+/// miss a send that went through.
+pub const PRE_SEND_BUDGET_MS: u64 = 35_000;
+
+fn ensure_time_to_send(tool: &str) -> ToolResult<()> {
+    match pmb_mail::simple_imap::call_work_elapsed() {
+        Some(took) if took.as_millis() as u64 > PRE_SEND_BUDGET_MS => {
+            let what = if tool.contains("reply") || tool.contains("forward") {
+                "reading the original"
+            } else {
+                "preparing the message"
+            };
+            Err(ToolError::message(format!(
+                "Nothing was sent: {what} took too long ({}s, over the {}s allowed before sending). Retry {tool}.",
+                took.as_secs(),
+                PRE_SEND_BUDGET_MS / 1000
+            )))
+        }
+        _ => Ok(()),
+    }
+}
+
 /// What a send tool answers with: the send's result, or, when its outcome stayed unknown, the answer saying so.
 pub(crate) enum Sent {
     Delivered(SendResult),
@@ -161,6 +184,7 @@ async fn audited_send(
         .get_or_insert_with(new_message_id)
         .clone();
     let sent = with_audit(&ctx.primary().audit, &call.name, &call.args, async {
+        ensure_time_to_send(&call.name)?;
         Ok(bundle.smtp.send_email(&payload).await?)
     })
     .await;
@@ -893,59 +917,82 @@ pub(crate) async fn read_original(
     email_id: &str,
     tool: &str,
 ) -> ToolResult<EmailDetail> {
-    imap.get_email_by_id(email_id).await.map_err(|mut error| {
-        // A bad id is the caller's to fix, and its error already says how.
-        if !error.is_invalid_argument() {
-            let (done, instead) = if tool.contains("draft") {
-                ("No draft was saved", "drafting")
-            } else {
-                ("Nothing was sent", "sending")
-            };
-            let lost = if tool.contains("forward") {
-                "drop the original message and its attachments"
-            } else {
-                "leave the thread and drop the quoted original"
-            };
-            error.message = format!(
-                "{}. {done}. Retry {tool}; {instead} a new email instead would {lost}.",
-                error.message.trim_end_matches('.')
-            );
-        }
-        error.into()
-    })
+    imap.get_email_by_id(email_id)
+        .await
+        .map_err(|error| original_read_error(error, tool))
 }
 
-/// The original message's own attachments, for a forward: all of them, or the MIME parts listed in `parts`.
-pub(crate) async fn original_attachments(
-    bundle: &Bundle,
+/// `read_original`, with the content of the original's attachments from that same read when `with_attachments`: a
+/// forward reads the message once, not once more per attachment.
+pub(crate) async fn read_original_for_forward(
+    imap: &SimpleImapService,
+    email_id: &str,
+    tool: &str,
+    with_attachments: bool,
+) -> ToolResult<(EmailDetail, Vec<(String, ForwardAttachment)>)> {
+    if !with_attachments {
+        return Ok((read_original(imap, email_id, tool).await?, Vec::new()));
+    }
+    imap.get_email_with_attachments(email_id)
+        .await
+        .map_err(|error| original_read_error(error, tool))
+}
+
+fn original_read_error(mut error: pmb_mail::MailError, tool: &str) -> ToolError {
+    // A bad id is the caller's to fix, and its error already says how.
+    if !error.is_invalid_argument() {
+        let (done, instead) = if tool.contains("draft") {
+            ("No draft was saved", "drafting")
+        } else {
+            ("Nothing was sent", "sending")
+        };
+        let lost = if tool.contains("forward") {
+            "drop the original message and its attachments"
+        } else {
+            "leave the thread and drop the quoted original"
+        };
+        error.message = format!(
+            "{}. {done}. Retry {tool}; {instead} a new email instead would {lost}.",
+            error.message.trim_end_matches('.')
+        );
+    }
+    error.into()
+}
+
+/// The original message's own attachments, for a forward: all of them, or the MIME parts listed in `parts`, in the
+/// message's order, from the content `read_original_for_forward` returned.
+pub(crate) fn original_attachments(
     detail: &EmailDetail,
+    mut fetched: Vec<(String, ForwardAttachment)>,
     parts: Option<&[String]>,
-) -> ToolResult<Vec<EmailAttachmentInput>> {
-    let wanted = detail.summary.attachments.iter().filter(|attachment| {
-        attachment.id.as_deref().is_some_and(|id| !id.is_empty())
-            && parts.is_none_or(|parts| {
+) -> Vec<EmailAttachmentInput> {
+    detail
+        .summary
+        .attachments
+        .iter()
+        .filter(|attachment| {
+            parts.is_none_or(|parts| {
                 attachment
                     .part
                     .as_ref()
                     .is_some_and(|part| parts.contains(part))
             })
-    });
-    let fetched = futures::future::try_join_all(wanted.map(|attachment| {
-        bundle
-            .imap
-            .get_attachment_for_forward(&detail.summary.id, attachment.id.as_deref().unwrap_or(""))
-    }))
-    .await?;
-    Ok(fetched
-        .into_iter()
-        .map(|attachment| EmailAttachmentInput {
-            filename: attachment.filename,
-            content: attachment.content,
-            content_type: attachment.content_type,
-            cid: attachment.cid,
-            content_disposition: attachment.content_disposition,
         })
-        .collect())
+        .filter_map(|attachment| {
+            let id = attachment.id.as_deref().filter(|id| !id.is_empty())?;
+            let at = fetched
+                .iter()
+                .position(|(fetched_id, _)| fetched_id == id)?;
+            let (_, attachment) = fetched.swap_remove(at);
+            Some(EmailAttachmentInput {
+                filename: attachment.filename,
+                content: attachment.content,
+                content_type: attachment.content_type,
+                cid: attachment.cid,
+                content_disposition: attachment.content_disposition,
+            })
+        })
+        .collect()
 }
 
 async fn forward_email(ctx: &ToolContext, call: &Call) -> ToolResult {
@@ -963,7 +1010,14 @@ async fn forward_email(ctx: &ToolContext, call: &Call) -> ToolResult {
     ensure_send_allowed(runtime)?;
     let (read_bundle, email_id) =
         ctx.resolve_account_for_email_id(&require_string(args, "emailId")?)?;
-    let detail = read_original(&read_bundle.imap, &email_id, "forward_email").await?;
+    let include_attachments = flag(args, "includeAttachments", true)?;
+    let (detail, fetched) = read_original_for_forward(
+        &read_bundle.imap,
+        &email_id,
+        "forward_email",
+        include_attachments,
+    )
+    .await?;
     let to = parse_emails(Some(&require_address_list(args, "to")?));
     let cc = parse_emails(optional_address_list(args, "cc").as_deref());
     let bcc = parse_emails(optional_address_list(args, "bcc").as_deref());
@@ -979,7 +1033,6 @@ async fn forward_email(ctx: &ToolContext, call: &Call) -> ToolResult {
     let sanitize_html = flag(args, "sanitizeHtml", true)?;
     // `attachments` are new files to add; the original's own attachments come from includeAttachments/attachmentParts.
     let added = optional_attachment_list(args.get("attachments"))?.unwrap_or_default();
-    let include_attachments = flag(args, "includeAttachments", true)?;
     let attachment_parts: Option<Vec<String>> = match args.get("attachmentParts") {
         Some(Value::Array(parts)) => Some(parts.iter().map(js_text).collect()),
         _ => None,
@@ -990,11 +1043,7 @@ async fn forward_email(ctx: &ToolContext, call: &Call) -> ToolResult {
     let dry_run = flag(args, "dryRun", false)?;
     let recipients: Vec<String> = to.iter().chain(&cc).chain(&bcc).cloned().collect();
     ensure_outbound_recipients_allowed(runtime, &send_bundle.config.smtp.username, &recipients)?;
-    let mut attachments = if include_attachments {
-        original_attachments(&read_bundle, &detail, attachment_parts.as_deref()).await?
-    } else {
-        Vec::new()
-    };
+    let mut attachments = original_attachments(&detail, fetched, attachment_parts.as_deref());
     attachments.extend(added);
     // The signature goes after the user's own note, before the forwarded block.
     let signed = apply_signature(
