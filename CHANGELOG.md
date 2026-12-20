@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.5.7](https://github.com/amodelaweb/proton-mail-mcp/compare/v1.5.6...v1.5.7) (2026-12-20)
+
+
+### ⚡ Performance
+
+* index each message once, views as UIDs ([#82](https://github.com/amodelaweb/proton-mail-mcp/issues/82)) ([938ac03](https://github.com/amodelaweb/proton-mail-mcp/commit/938ac034bf416c13ee151d56220116bbf90bca35))
+
 ## [1.5.6](https://github.com/amodelaweb/proton-mail-mcp/compare/v1.5.5...v1.5.6) (2026-12-20)
 
 
