@@ -142,6 +142,16 @@ pub(crate) const GRAPH_SQL: &str = r"
         uid INTEGER NOT NULL
       );
       CREATE INDEX IF NOT EXISTS idx_thread_members_canonical ON thread_members(canonical_id);
+      -- What the digest and follow-up rankings read of each thread (ADR-037), kept with the graph so a ranking never
+      -- rebuilds every thread of the index.
+      CREATE TABLE IF NOT EXISTS thread_stats (
+        thread_key TEXT PRIMARY KEY,
+        latest_date TEXT,
+        unread_count INTEGER NOT NULL,
+        pending_on TEXT NOT NULL,
+        is_starred INTEGER NOT NULL,
+        has_attachments INTEGER NOT NULL
+      ) WITHOUT ROWID;
       -- Every id a node's In-Reply-To and References name, found or not: a message arriving later re-links them.
       CREATE TABLE IF NOT EXISTS thread_refs (
         canonical_id TEXT NOT NULL,

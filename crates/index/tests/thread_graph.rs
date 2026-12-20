@@ -85,7 +85,12 @@ fn snap(emails: &[Mail], extra: Value) -> SnapshotInput {
     snapshot(value)
 }
 
-type Dump = (Vec<Vec<String>>, Vec<Vec<String>>, Vec<Vec<String>>);
+type Dump = (
+    Vec<Vec<String>>,
+    Vec<Vec<String>>,
+    Vec<Vec<String>>,
+    Vec<Vec<String>>,
+);
 
 fn rows(db: &rusqlite::Connection, sql: &str) -> Vec<Vec<String>> {
     let mut stmt = db.prepare(sql).unwrap();
@@ -115,6 +120,7 @@ fn dump(dir: &Path) -> Dump {
             &db,
             "SELECT * FROM thread_refs ORDER BY canonical_id, ref_id",
         ),
+        rows(&db, "SELECT * FROM thread_stats ORDER BY thread_key"),
     )
 }
 

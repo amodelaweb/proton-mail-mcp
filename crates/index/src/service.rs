@@ -51,7 +51,7 @@ use crate::schema::{
 };
 use crate::threads::{
     ThreadStat, actionable_score, build_mailbox_messages, build_threads, canonical_message_key,
-    friendly_special_use, thread_stat, to_actionable_summary,
+    friendly_special_use, to_actionable_summary,
 };
 
 const CONTEXT: &str = "LocalIndexService";
@@ -1041,6 +1041,7 @@ impl LocalIndexService {
         DELETE FROM thread_nodes;
         DELETE FROM thread_members;
         DELETE FROM thread_refs;
+        DELETE FROM thread_stats;
         UPDATE folders SET last_indexed_at = NULL, last_indexed_count = NULL;
       ",
         )?;
@@ -2270,8 +2271,7 @@ impl Session<'_> {
         Ok(result)
     }
 
-    // Each thread's ranking stats over the whole index, kept until this process or another one writes to it. The
-    // thread keys come from the stored graph.
+    // Each thread's ranking stats over the whole index, kept until this process or another one writes to it.
     fn load_thread_stats(&mut self) -> Result<Arc<Vec<ThreadStat>>> {
         let data_version: i64 = self
             .db
@@ -2282,15 +2282,28 @@ impl Session<'_> {
         {
             return Ok(cached.stats.clone());
         }
-        let snapshot = self.load_folders_and_metadata()?;
-        let all = emails_query(self.db, "SELECT * FROM messages", &[])?;
-        let owner = snapshot.owner_email.as_deref();
-        let map = self.known_keys(&all)?;
+        // Kept by the graph as it writes each thread (ADR-037): a row per thread, never the messages.
         let stats = Arc::new(
-            build_threads(&all, &snapshot.folders, owner, Some(&map.key_by_message))
-                .iter()
-                .map(|thread| thread_stat(thread, owner))
-                .collect::<Vec<_>>(),
+            self.db
+                .prepare_cached(
+                    "SELECT thread_key, latest_date, unread_count, pending_on, is_starred, has_attachments
+                     FROM thread_stats",
+                )?
+                .query_map([], |row| {
+                    Ok(ThreadStat {
+                        key: row.get(0)?,
+                        latest_date: row.get(1)?,
+                        unread_count: row.get::<_, i64>(2)? as u64,
+                        pending_on: match row.get::<_, String>(3)?.as_str() {
+                            "you" => PendingOn::You,
+                            "them" => PendingOn::Them,
+                            _ => PendingOn::Unknown,
+                        },
+                        is_starred: row.get::<_, i64>(4)? == 1,
+                        has_attachments: row.get::<_, i64>(5)? == 1,
+                    })
+                })?
+                .collect::<rusqlite::Result<Vec<_>>>()?,
         );
         *self.cache = Some(ThreadIndexCache {
             version,
@@ -3592,5 +3605,189 @@ mod tests {
             .unwrap();
         assert_eq!(null, None);
         assert_eq!(folded, "lodz");
+    }
+
+    fn test_config(dir: &Path) -> ProtonMailConfig {
+        serde_json::from_value(json!({
+            "smtp": { "host": "h", "port": 1, "secure": false, "username": "owner@example.com" },
+            "imap": { "host": "h", "port": 1, "secure": false, "username": "owner@example.com" },
+            "dataDir": dir.display().to_string(), "debug": false, "cacheEnabled": true,
+            "analyticsEnabled": true, "autoSync": false, "syncInterval": 5, "accounts": [],
+            "runtime": { "readOnly": false, "allowSend": true, "allowRemoteDraftSync": true, "allowedActions": [],
+                "startupSync": false, "autoSyncFull": false, "autoSyncLimitPerFolder": 100, "idleWatchEnabled": false,
+                "idleMaxSeconds": 30, "confirmDestructive": false, "allowEmptyFolder": false,
+                "restrictOutboundToSelf": false, "maxInlineBytes": 0, "opDelayMs": 0, "sendDelaySeconds": 0 },
+        }))
+        .unwrap()
+    }
+
+    fn mail(folder: &str, uid: u32, n: u32) -> EmailSummary {
+        let from = if folder == "Sent" {
+            "owner@example.com".to_owned()
+        } else {
+            format!("p{}@example.com", n % 7)
+        };
+        let date = format!("2026-03-{:02}T10:{:02}:00.000Z", 1 + n % 27, n % 60);
+        EmailSummary {
+            id: create_email_id(folder, uid, Some("1")),
+            folder: folder.into(),
+            uid,
+            seq: uid,
+            message_id: Some(format!("<m{n}@example.com>")),
+            in_reply_to: (!n.is_multiple_of(3)).then(|| format!("<m{}@example.com>", n - n % 3)),
+            references: (!n.is_multiple_of(3))
+                .then(|| vec![format!("<m{}@example.com>", n - n % 3)]),
+            subject: format!(
+                "{}Topic {}",
+                if n.is_multiple_of(3) { "" } else { "Re: " },
+                n / 3
+            ),
+            from: vec![EmailAddress {
+                name: None,
+                address: Some(from),
+            }],
+            to: vec![EmailAddress {
+                name: None,
+                address: Some("owner@example.com".into()),
+            }],
+            date: Some(date.clone()),
+            internal_date: Some(date),
+            is_read: n.is_multiple_of(4),
+            is_starred: n.is_multiple_of(5),
+            has_attachments: n.is_multiple_of(6),
+            ..EmailSummary::default()
+        }
+    }
+
+    // The stats the graph keeps are the ones building every thread of the index gives (the computation they replace).
+    #[test]
+    fn stored_thread_stats_equal_the_stats_of_every_thread_built_whole() {
+        let dir = tempfile::tempdir().unwrap();
+        let service = LocalIndexService::new(test_config(dir.path()));
+        let folders: Vec<FolderInfo> = ["INBOX", "Sent", "Archive"]
+            .iter()
+            .map(|path| FolderInfo {
+                path: (*path).into(),
+                name: (*path).into(),
+                delimiter: "/".into(),
+                special_use: Some(format!(
+                    "\\{}",
+                    if *path == "INBOX" { "Inbox" } else { path }
+                )),
+                listed: true,
+                subscribed: true,
+                noselect: None,
+                flags: Vec::new(),
+                messages: None,
+                unseen: None,
+                uid_next: None,
+            })
+            .collect();
+        let write = |emails: Vec<EmailSummary>, folder_stats: Vec<MailboxSyncCheckpoint>| {
+            service
+                .record_snapshot(&SnapshotInput {
+                    folders: folders.clone(),
+                    folder_list_complete: true,
+                    emails,
+                    synced_at: "2026-03-28T00:00:00.000Z".into(),
+                    folder_stats,
+                })
+                .unwrap();
+        };
+        // Threads of three across INBOX and Sent, a copy of some in Archive, written in several windows: the replies
+        // before the messages they answer, so threads join up as their roots arrive.
+        let order: Vec<u32> = (0..120u32)
+            .filter(|&n| !n.is_multiple_of(3))
+            .chain((0..120u32).filter(|&n| n.is_multiple_of(3)))
+            .collect();
+        for window in order.chunks(25) {
+            write(
+                window
+                    .iter()
+                    .map(|&n| mail(if n % 7 == 3 { "Sent" } else { "INBOX" }, n + 1, n))
+                    .collect(),
+                Vec::new(),
+            );
+        }
+        write(
+            (0..120)
+                .step_by(11)
+                .map(|n| mail("Archive", n + 1, n))
+                .collect(),
+            Vec::new(),
+        );
+        // A flag sweep of INBOX: some read, some starred, two gone.
+        // UIDs 31-33 are one whole thread (messages 30-32): it goes.
+        let present: Vec<u32> = (1..=120)
+            .filter(|&uid: &u32| !uid.is_multiple_of(50) && !(31..=33).contains(&uid))
+            .collect();
+        write(
+            Vec::new(),
+            vec![MailboxSyncCheckpoint {
+                folder: "INBOX".into(),
+                strategy: Some(SyncStrategy::Recent),
+                flag_sweep: Some(pmb_core::types::FlagSweep {
+                    unseen: present
+                        .iter()
+                        .copied()
+                        .filter(|uid| uid.is_multiple_of(3))
+                        .collect(),
+                    flagged: present
+                        .iter()
+                        .copied()
+                        .filter(|uid| uid.is_multiple_of(8))
+                        .collect(),
+                    present,
+                    range: None,
+                }),
+                ..MailboxSyncCheckpoint::default()
+            }],
+        );
+        let (stored, built) = service
+            .with_session(|s| {
+                let stored: Vec<(String, Option<String>, u64, String, bool, bool)> = s
+                    .load_thread_stats()?
+                    .iter()
+                    .map(|t| {
+                        let pending = crate::graph::pending_on_name(t.pending_on).to_owned();
+                        (
+                            t.key.clone(),
+                            t.latest_date.clone(),
+                            t.unread_count,
+                            pending,
+                            t.is_starred,
+                            t.has_attachments,
+                        )
+                    })
+                    .collect();
+                let snapshot = s.load_folders_and_metadata()?;
+                let all = emails_query(s.db, "SELECT * FROM messages", &[])?;
+                let owner = snapshot.owner_email.as_deref();
+                let map = s.known_keys(&all)?;
+                let built: Vec<(String, Option<String>, u64, String, bool, bool)> =
+                    build_threads(&all, &snapshot.folders, owner, Some(&map.key_by_message))
+                        .iter()
+                        .map(|thread| {
+                            let t = crate::threads::thread_stat(thread, owner);
+                            let pending = crate::graph::pending_on_name(t.pending_on).to_owned();
+                            (
+                                t.key,
+                                t.latest_date,
+                                t.unread_count,
+                                pending,
+                                t.is_starred,
+                                t.has_attachments,
+                            )
+                        })
+                        .collect();
+                Ok((stored, built))
+            })
+            .unwrap();
+        let sorted = |mut v: Vec<(String, Option<String>, u64, String, bool, bool)>| {
+            v.sort();
+            v
+        };
+        assert!(built.len() > 30, "{}", built.len());
+        assert_eq!(sorted(stored), sorted(built));
     }
 }
