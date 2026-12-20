@@ -13,6 +13,9 @@ COPY --from=build /src/target/release/proton-mail-mcp /usr/local/bin/
 COPY --from=build --chown=10001:10001 /out/data /data
 USER 10001:10001
 ENV PROTONMAIL_DATA_DIR=/data
+# glibc gives each thread that allocates an arena of its own and keeps freed memory in it: with tokio's worker threads
+# the resident set grows far past what is in use. Two arenas keep it near the live heap (ADR-034).
+ENV MALLOC_ARENA_MAX=2
 VOLUME /data
 ENTRYPOINT ["/usr/local/bin/proton-mail-mcp"]
 CMD ["mcp"]

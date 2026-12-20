@@ -85,7 +85,10 @@ fn sorted_labels(labels: IndexSet<String>) -> Vec<String> {
     labels
 }
 
-fn normalized_mailbox_labels_for(email: &EmailSummary, folder: Option<&FolderInfo>) -> Vec<String> {
+pub(crate) fn normalized_mailbox_labels_for(
+    email: &EmailSummary,
+    folder: Option<&FolderInfo>,
+) -> Vec<String> {
     let mut labels = IndexSet::new();
     let mut add = |value: Option<&str>| {
         if let Some(normalized) = normalize_mailbox_label(value).filter(|l| !l.is_empty()) {

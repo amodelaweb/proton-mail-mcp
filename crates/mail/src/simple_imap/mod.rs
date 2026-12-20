@@ -930,6 +930,14 @@ impl SimpleImapService {
         self.state().last_sync_at.clone()
     }
 
+    /// Memory pressure (ADR-034): the message summaries and the in-memory label membership go; both refill on use
+    /// (labels from the cache file or Bridge). The entries dropped.
+    pub fn drop_memory_caches(&self) -> usize {
+        let messages = std::mem::take(&mut self.state().message_cache).len();
+        let labels = self.drop_label_cache();
+        messages + labels
+    }
+
     pub fn clear_cache(&self) -> ClearCacheResult {
         let mut state = self.state();
         let result = ClearCacheResult {

@@ -292,3 +292,22 @@ async fn the_structure_still_expires_with_the_folder_cache_ttl() {
         "an external folder change is still picked up after the TTL"
     );
 }
+
+#[tokio::test]
+async fn memory_pressure_drops_the_message_cache_and_reads_still_work() {
+    let bridge = bridge().await;
+    let service = service(&bridge);
+    let page = service
+        .get_emails(&pmb_core::types::GetEmailsInput {
+            folder: Some("INBOX".into()),
+            ..pmb_core::types::GetEmailsInput::default()
+        })
+        .await
+        .unwrap();
+    assert!(service.cached_message_count() > 0);
+    assert!(service.drop_memory_caches() > 0);
+    assert_eq!(service.cached_message_count(), 0);
+    let first = &page.emails[0];
+    let read = service.get_email_by_id(&first.id).await.unwrap();
+    assert_eq!(read.summary.subject, first.subject);
+}

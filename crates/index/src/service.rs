@@ -49,9 +49,8 @@ use crate::schema::{
     row_to_folder_info, row_to_indexed_folder, strategy_name,
 };
 use crate::threads::{
-    ThreadStat, actionable_score, assign_resolved_thread_keys, build_mailbox_messages,
-    build_threads, canonical_message_key, friendly_special_use, group_threads, thread_stat,
-    to_actionable_summary,
+    ThreadStat, actionable_score, build_mailbox_messages, build_threads, canonical_message_key,
+    friendly_special_use, thread_stat, to_actionable_summary,
 };
 
 const CONTEXT: &str = "LocalIndexService";
@@ -598,6 +597,11 @@ struct SnapshotLoadOptions {
     since: Option<String>,
 }
 
+/// The index connection's page cache ceiling, in KiB: a 20k-message index outgrows 16 MB (better-sqlite3's size, which
+/// the TypeScript app used), and a sync then spills to the WAL mid-write and rereads pages, ~4x slower
+/// (tests/index_scale.rs). With no memory map, it is all the memory the index holds whatever its size (ADR-034).
+pub const PAGE_CACHE_KIB: i64 = 64_000;
+
 /// The local SQLite index of one account. Every method takes the one connection's lock, so snapshot writes are
 /// serialized: the last to commit is the last to have started its write.
 pub struct LocalIndexService {
@@ -709,9 +713,11 @@ impl LocalIndexService {
         db.pragma_update_and_check(None, "journal_mode", "WAL", |_| Ok(()))?;
         db.pragma_update(None, "foreign_keys", "ON")?;
         db.pragma_update(None, "synchronous", "NORMAL")?;
-        // A 64 MB page cache ceiling: a 20k-message index outgrows 16 MB (better-sqlite3's size, which the TypeScript app
-        // used), and a sync then spills to the WAL mid-write and rereads pages, ~4x slower (tests/index_scale.rs).
-        db.pragma_update(None, "cache_size", -64000)?;
+        db.pragma_update(None, "cache_size", -PAGE_CACHE_KIB)?;
+        // Memory is bounded by the page cache alone (ADR-034): no memory-mapped file, and sorts or temporary
+        // B-trees too large for the cache spill to disk.
+        db.pragma_update(None, "mmap_size", 0)?;
+        db.pragma_update(None, "temp_store", "FILE")?;
         let auto_vacuum: i64 = db.pragma_query_value(None, "auto_vacuum", |row| row.get(0))?;
         let vacuumed = auto_vacuum != 2;
         if vacuumed {
@@ -2325,19 +2331,34 @@ impl Session<'_> {
             self.db,
             "SELECT COUNT(DISTINCT COALESCE(message_id, email_id)) AS count FROM messages",
         )?;
-        let messages = self.load_messages(&SnapshotLoadOptions::default())?;
-        let mailbox = build_mailbox_messages(&messages, &snapshot.folders);
-        let thread_count = group_threads(assign_resolved_thread_keys(
-            mailbox.clone(),
-            snapshot.owner_email.as_deref(),
-            None,
-        ))
-        .len() as u64;
-        let label_count = mailbox
-            .iter()
-            .flat_map(|m| m.normalized_labels.iter().map(|l| l.to_lowercase()))
-            .collect::<HashSet<_>>()
-            .len() as u64;
+        // From the reply graph and the distinct (folder, labels) pairs, in SQL: the status follows every snapshot,
+        // and loading messages here held thousands of rows in memory per window (ADR-034).
+        let thread_count = count(
+            self.db,
+            "SELECT COUNT(DISTINCT thread_key) AS count FROM thread_nodes",
+        )?;
+        let mut labels: HashSet<String> = HashSet::new();
+        {
+            let mut stmt = self
+                .db
+                .prepare_cached("SELECT DISTINCT folder, labels_json FROM messages")?;
+            let mut rows = stmt.query([])?;
+            while let Some(row) = rows.next()? {
+                let folder: String = row.get(0)?;
+                let email = EmailSummary {
+                    labels: crate::schema::json_array(row.get::<_, Option<String>>(1)?.as_deref()),
+                    folder,
+                    ..EmailSummary::default()
+                };
+                let info = snapshot.folders.iter().find(|f| f.path == email.folder);
+                labels.extend(
+                    crate::threads::normalized_mailbox_labels_for(&email, info)
+                        .into_iter()
+                        .map(|l| l.to_lowercase()),
+                );
+            }
+        }
+        let label_count = labels.len() as u64;
         let age = index_age_minutes(snapshot.updated_at.as_deref());
         Ok(LocalIndexStatus {
             path: self.svc.db_path.to_string_lossy().into_owned(),

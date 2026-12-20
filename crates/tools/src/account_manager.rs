@@ -691,6 +691,12 @@ impl AccountManager {
             });
             bundle.snooze.start();
         }
+        crate::memory_guard::start(
+            self.bundles
+                .iter()
+                .map(|bundle| Arc::downgrade(&bundle.imap))
+                .collect(),
+        );
         self.downloads.start_sweeping(
             self.bundles
                 .iter()
