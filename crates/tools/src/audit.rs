@@ -131,7 +131,9 @@ where
 {
     let started = Instant::now();
     let outcome = operation.await;
-    let duration_ms = Some(started.elapsed().as_millis() as u64);
+    // The whole tool call, reads before the operation included; the operation alone outside one.
+    let took = pmb_mail::simple_imap::call_elapsed().unwrap_or_else(|| started.elapsed());
+    let duration_ms = Some(took.as_millis() as u64);
     let input = Some(sanitize_audit_value(&Value::Object(input.clone())));
     let entry = match &outcome {
         Ok(result) => AuditEntry {
