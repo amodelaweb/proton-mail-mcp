@@ -9,7 +9,6 @@ use pmb_core::helpers::{
     extract_message_id_list, is_outgoing_message, lower_case_address, normalize_message_id,
 };
 use pmb_core::types::{EmailSummary, FolderInfo};
-use rusqlite::types::Value as SqlValue;
 use rusqlite::{Connection, OptionalExtension, params, params_from_iter};
 use serde::Serialize;
 
@@ -69,44 +68,43 @@ fn execute_in(db: &Connection, sql: &str, values: &[String]) -> rusqlite::Result
     Ok(())
 }
 
-/// Rows in rowid order (the order a full read gives); a row that cannot be read is left out, as the full-text
-/// rebuild does, so one broken row never stops the index from opening.
-fn read_messages(
-    db: &Connection,
-    email_ids: Option<&[String]>,
-) -> rusqlite::Result<Vec<EmailSummary>> {
+/// The rows of `email_ids` in rowid order (the order a full read gives); a row that cannot be read is left out, as the
+/// full-text rebuild does, so one broken row never stops the index from opening.
+fn read_messages(db: &Connection, email_ids: &[String]) -> rusqlite::Result<Vec<EmailSummary>> {
     let mut rows: Vec<(i64, EmailSummary)> = Vec::new();
-    let mut collect = |sql: &str, values: &[SqlValue]| -> rusqlite::Result<()> {
-        let mut stmt = db.prepare(sql)?;
-        let mapped = stmt.query_map(params_from_iter(values.iter()), |row| {
+    for chunk in email_ids.chunks(CHUNK) {
+        let mut stmt = db.prepare(&format!(
+            "SELECT rowid AS _rowid, * FROM messages WHERE email_id IN ({})",
+            placeholders(chunk.len())
+        ))?;
+        let mapped = stmt.query_map(params_from_iter(chunk.iter()), |row| {
             Ok((row.get::<_, i64>("_rowid")?, row_to_email_summary(row)))
         })?;
         for row in mapped {
             let (rowid, email) = row?;
             if let Ok(email) = email {
-                rows.push((rowid, email));
-            }
-        }
-        Ok(())
-    };
-    match email_ids {
-        None => collect("SELECT rowid AS _rowid, * FROM messages", &[])?,
-        Some(ids) => {
-            for chunk in ids.chunks(CHUNK) {
-                let values: Vec<SqlValue> =
-                    chunk.iter().map(|id| SqlValue::Text(id.clone())).collect();
-                collect(
-                    &format!(
-                        "SELECT rowid AS _rowid, * FROM messages WHERE email_id IN ({})",
-                        placeholders(chunk.len())
-                    ),
-                    &values,
-                )?;
+                rows.push((rowid, for_threading(email)));
             }
         }
     }
     rows.sort_by_key(|(rowid, _)| *rowid);
     Ok(rows.into_iter().map(|(_, email)| email).collect())
+}
+
+/// What threading reads of a message, and nothing more: the preview, attachment list and texts are most of a row, and
+/// a step holds every message of the threads it rebuilds (ADR-034).
+fn for_threading(email: EmailSummary) -> EmailSummary {
+    EmailSummary {
+        preview: None,
+        index_text: None,
+        attachments: Vec::new(),
+        attachment_text: None,
+        bcc: Vec::new(),
+        reply_to: Vec::new(),
+        flags: Vec::new(),
+        delivered_to: None,
+        ..email
+    }
 }
 
 /// In-Reply-To first, then References newest first: the order the thread builder tries parents in.
@@ -194,16 +192,49 @@ fn write_nodes(
     Ok(())
 }
 
-/// Rebuilds the whole graph from `messages`.
+/// Messages per step of a full rebuild, and per step of a large update: what the graph holds in memory at once is
+/// the threads of one step, never the whole index (ADR-034).
+const GRAPH_WINDOW: usize = 2_000;
+
+/// Rebuilds the whole graph from `messages`, `GRAPH_WINDOW` messages at a time, each step written as an update.
 pub(crate) fn rebuild_graph(
     db: &Connection,
     folders: &[FolderInfo],
     owner: Option<&str>,
 ) -> rusqlite::Result<()> {
+    rebuild_graph_in(db, folders, owner, GRAPH_WINDOW)
+}
+
+fn rebuild_graph_in(
+    db: &Connection,
+    folders: &[FolderInfo],
+    owner: Option<&str>,
+    window: usize,
+) -> rusqlite::Result<()> {
     db.execute_batch(
         "DELETE FROM thread_nodes; DELETE FROM thread_members; DELETE FROM thread_refs; DELETE FROM temp.touched_messages;",
     )?;
-    write_nodes(db, &read_messages(db, None)?, folders, owner)
+    let mut after = i64::MIN;
+    loop {
+        let step: Vec<(i64, String)> = db
+            .prepare_cached(
+                "SELECT rowid, email_id FROM messages WHERE rowid > ? ORDER BY rowid LIMIT ?",
+            )?
+            .query_map(params![after, window as i64], |row| {
+                Ok((row.get(0)?, row.get(1)?))
+            })?
+            .collect::<rusqlite::Result<_>>()?;
+        let Some(&(last, _)) = step.last() else {
+            return Ok(());
+        };
+        after = last;
+        update_threads(
+            db,
+            step.into_iter().map(|(_, id)| id).collect(),
+            folders,
+            owner,
+        )?;
+    }
 }
 
 /// Brings the graph in line with the messages rows written since the last call: every thread a touched message was
@@ -220,20 +251,25 @@ pub(crate) fn update_graph(
         .query_map([], |row| row.get(0))?
         .collect::<rusqlite::Result<_>>()?;
     db.execute_batch("DELETE FROM temp.touched_messages")?;
-    if touched.is_empty() {
-        return Ok(());
+    for step in touched.chunks(GRAPH_WINDOW) {
+        update_threads(db, step.to_vec(), folders, owner)?;
     }
-    let members: i64 = db.query_row("SELECT COUNT(*) FROM thread_members", [], |row| row.get(0))?;
-    // Most of the index changed (a first sync): one pass over everything is cheaper than the lookups.
-    if touched.len() as i64 * 4 > members {
-        return rebuild_graph(db, folders, owner);
-    }
+    Ok(())
+}
+
+/// The update of the threads `touched` (email ids) were, are or can be in.
+fn update_threads(
+    db: &Connection,
+    touched: Vec<String>,
+    folders: &[FolderInfo],
+    owner: Option<&str>,
+) -> rusqlite::Result<()> {
     let old: Vec<String> = strings_in(
         db,
         "SELECT DISTINCT canonical_id FROM thread_members WHERE email_id IN ({})",
         &touched,
     )?;
-    let current = read_messages(db, Some(&touched))?;
+    let current = read_messages(db, &touched)?;
     let mut named: IndexSet<String> = old.iter().cloned().collect();
     let mut seeds: IndexSet<String> = old.iter().cloned().collect();
     for email in &current {
@@ -291,7 +327,7 @@ pub(crate) fn update_graph(
         "DELETE FROM thread_members WHERE email_id IN ({})",
         &email_ids,
     )?;
-    write_nodes(db, &read_messages(db, Some(&email_ids))?, folders, owner)
+    write_nodes(db, &read_messages(db, &email_ids)?, folders, owner)
 }
 
 /// The graph is missing, from an older version, or out of step with `messages` (rows changed behind the app's back).
