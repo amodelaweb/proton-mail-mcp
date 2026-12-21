@@ -24,7 +24,7 @@ chrono-tz = "0.10"
 unicode-normalization = "0.1"
 encoding_rs = "0.8"
 webpki-roots = "1"
-htmd = "0.7"
+htmd = "0.8"
 ammonia = "4"
 scraper = { version = "0.29", default-features = false }
 ego-tree = "0.11"
