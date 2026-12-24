@@ -1,5 +1,18 @@
 # Changelog
 
+## [1.7.2](https://github.com/amodelaweb/proton-mail-mcp/compare/v1.7.1...v1.7.2) (2026-12-24)
+
+
+### 🐛 Bug Fixes
+
+* bump ammonia for RUSTSEC-2026-0716 ([#94](https://github.com/amodelaweb/proton-mail-mcp/issues/94)) ([457cf47](https://github.com/amodelaweb/proton-mail-mcp/commit/457cf477405867ea3ca075ecb067aaf84ab3b2bf))
+
+
+### 📦 Dependencies
+
+* bump htmd from 0.7.0 to 0.8.0 ([#92](https://github.com/amodelaweb/proton-mail-mcp/issues/92)) ([b5c3e9d](https://github.com/amodelaweb/proton-mail-mcp/commit/b5c3e9d8a182a3d8cf5bad471a0dce1c2f5b7af0))
+* bump the patch-and-minor group with 4 updates ([#91](https://github.com/amodelaweb/proton-mail-mcp/issues/91)) ([2e848ba](https://github.com/amodelaweb/proton-mail-mcp/commit/2e848bad689ff0e8182a056c4aeb9526a39116e1))
+
 ## [1.7.1](https://github.com/amodelaweb/proton-mail-mcp/compare/v1.7.0...v1.7.1) (2026-12-20)
 
 
