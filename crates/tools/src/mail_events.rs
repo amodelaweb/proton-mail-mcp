@@ -34,6 +34,8 @@ const CURSOR_PREFIX: &str = "m1.";
 /// The oldest mail a cursor replays, whatever `maxAgeMs` says.
 const REPLAY_CEILING_MS: i64 = 7 * 24 * 60 * 60 * 1000;
 /// A cursor moves up to this far behind now while nothing matches: mail indexed late still counts.
+/// How long a round waits for the folder to sync.
+const REFRESH_WAIT: Duration = Duration::from_secs(10);
 const QUIET_LAG_MS: i64 = 5 * 60_000;
 const DEFAULT_MAX_EVENTS: usize = 50;
 const MAX_EVENTS: usize = 200;
@@ -391,17 +393,25 @@ pub async fn next_batch(
 ) -> Result<Batch, EventsError> {
     let bundle = &sub.bundle;
     let folder = sub.query["folder"].as_str().unwrap_or("INBOX").to_owned();
-    // A failed refresh serves the index as it is; the next round tries again.
-    let _ = maybe_refresh_local_index(
-        &bundle.imap,
-        &bundle.index,
-        RefreshInput {
+    // A failed refresh serves the index as it is; the next round tries again. One that waits behind a full sync
+    // outlives the client's patience, so it finishes on its own and this round leaves the cursor where it is.
+    let (imap, index) = (bundle.imap.clone(), bundle.index.clone());
+    let refresh = tokio::spawn(async move {
+        let input = RefreshInput {
             folder: Some(folder),
             limit_per_folder: Some(100),
             ..RefreshInput::default()
-        },
-    )
-    .await;
+        };
+        let _ = maybe_refresh_local_index(&imap, &index, input).await;
+    });
+    if tokio::time::timeout(REFRESH_WAIT, refresh).await.is_err() {
+        return Ok(Batch {
+            events: Vec::new(),
+            cursor: from.clone(),
+            truncated: false,
+            has_more: false,
+        });
+    }
     let (found, overflow) = find_matches_limited(bundle, &sub.query, from.t, SEARCH_LIMIT)
         .await
         .map_err(internal)?;

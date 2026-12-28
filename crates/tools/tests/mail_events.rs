@@ -426,3 +426,27 @@ async fn with_untrusted_marking_poll_and_stream_payloads_are_marked() {
     assert!(marked(&event["data"]["subject"]), "{event}");
     assert_eq!(event["data"]["from"], "boss@corp.example");
 }
+
+#[tokio::test]
+async fn poll_answers_while_the_sync_is_stuck_and_keeps_the_cursor() {
+    let rig = rig().await;
+    let first = poll(&rig, json!({ "name": "email.received", "cursor": null })).await;
+    let bridge = &rig.bridges[0];
+    bridge.add_message("INBOX", fresh(2, "Budget", "boss@corp.example", "x"));
+    bridge.delay_next("STATUS", 15_000);
+    bridge.delay_next("SELECT", 15_000);
+    bridge.delay_next("EXAMINE", 15_000);
+
+    let started = std::time::Instant::now();
+    let stuck = poll(
+        &rig,
+        json!({ "name": "email.received", "cursor": first["cursor"] }),
+    )
+    .await;
+    assert!(
+        started.elapsed() < std::time::Duration::from_secs(14),
+        "{stuck}"
+    );
+    assert_eq!(stuck["events"], json!([]));
+    assert_eq!(stuck["cursor"], first["cursor"]);
+}
