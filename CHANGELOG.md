@@ -1,5 +1,13 @@
 # Changelog
 
+## [1.7.4](https://github.com/amodelaweb/proton-mail-mcp/compare/v1.7.3...v1.7.4) (2026-12-28)
+
+
+### 📦 Dependencies
+
+* bump fancy-regex from 0.21.0 to 0.22.0 ([#100](https://github.com/amodelaweb/proton-mail-mcp/issues/100)) ([3ce16fa](https://github.com/amodelaweb/proton-mail-mcp/commit/3ce16fa3272c3be82bf6714f83a157c60212d8ee))
+* bump the patch-and-minor group with 7 updates ([#99](https://github.com/amodelaweb/proton-mail-mcp/issues/99)) ([9c87622](https://github.com/amodelaweb/proton-mail-mcp/commit/9c87622d9fa1794721d4a1de3e2e5f5f5e551437))
+
 ## [1.7.3](https://github.com/amodelaweb/proton-mail-mcp/compare/v1.7.2...v1.7.3) (2026-12-28)
 
 
