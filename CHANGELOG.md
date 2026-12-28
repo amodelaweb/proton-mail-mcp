@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.7.3](https://github.com/amodelaweb/proton-mail-mcp/compare/v1.7.2...v1.7.3) (2026-12-28)
+
+
+### 🐛 Bug Fixes
+
+* **events:** answer polls while a sync runs ([4b93bae](https://github.com/amodelaweb/proton-mail-mcp/commit/4b93baeeb1ac33eabd18b1e8cfeb0a6a928a1381))
+
 ## [1.7.2](https://github.com/amodelaweb/proton-mail-mcp/compare/v1.7.1...v1.7.2) (2026-12-24)
 
 
